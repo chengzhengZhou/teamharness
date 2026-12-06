@@ -50,6 +50,24 @@ class ReferenceContractsTest(unittest.TestCase):
         for retired_stage in ('propose Phase 1', 'propose Phase 2', '| verify |'):
             self.assertNotIn(retired_stage, protocol)
 
+    def test_global_knowledge_contract_is_wired(self):
+        protocol = (ROOT / 'reference/domain-knowledge-protocol.md').read_text()
+        for section in ('## 6. 状态与降级', '## 7. Propose 使用', '## 8. Spec「知识引用」',
+                        '## 9. Apply 与 Archive', '## 11. 安全与隐私'):
+            self.assertIn(section, protocol)
+        loading = (ROOT / 'reference/loading-protocol.md').read_text()
+        self.assertIn('## 7. 全域知识源', loading)
+        self.assertIn('knowledge_sources.py resolve', loading)
+        propose = (ROOT / 'workflows/single/propose.md').read_text()
+        self.assertIn('scripts/knowledge_sources.py" resolve', propose)
+        self.assertIn('reference/domain-knowledge-protocol.md', propose)
+        self.assertIn('### 知识引用', propose)
+        self.assertIn('### 知识引用', (ROOT / 'templates/spec.md.tpl').read_text())
+        self.assertIn('--knowledge-source-path', (ROOT / 'commands/config.md').read_text())
+        self.assertIn('--knowledge-source', (ROOT / 'commands/init.md').read_text())
+        for stage in ('apply', 'archive'):
+            self.assertNotIn('knowledge_sources.py', (ROOT / f'workflows/single/{stage}.md').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

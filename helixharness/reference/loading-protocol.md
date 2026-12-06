@@ -10,7 +10,8 @@
 
 1. 读取 `docs/harness/index.md` 和 `docs/knowledge/index.md`（Archive 仅 knowledge）；每个目录树只有一个导航根索引。
 2. 依据“文件/目录、定位、加载时机”三列表头逐行评估，只读取命中的叶子及本阶段必读项。索引缺失或格式不符时明确说明，依据代码事实调查；不猜旧格式字段，也不自动修改索引。
-3. 首次及变更重读后声明 `已加载：<实际项目入口路径及状态；索引、叶子>`；未变化时声明沿用的具体范围。
+3. 仅 Propose：存在 `docs/knowledge/external-sources.yaml` 时，按第 7 节加载全域知识源。
+4. 首次及变更重读后声明 `已加载：<实际项目入口路径及状态；索引、叶子>`，Propose 加载全域知识时追加 `外部：<来源>@<提交>（<索引与叶子>）` 或不可用原因；未变化时声明沿用的具体范围。
 
 ## 2. 评估依据
 
@@ -32,6 +33,7 @@
 2. 后续同一目录再次加载前先比较时间戳：
    - **未变** → 跳过，声明"沿用已加载内容（文件未变更）"
    - **已变** → 重读变更文件并更新快照
+3. 全域知识源按“来源 ID + 提交号”缓存：提交号未变即沿用已读内容，不以本机工作区时间戳判断。
 
 ---
 
@@ -58,5 +60,15 @@
 - **未索引文件** — 不属于标准读取集，不会被加载。Agent 不得跳过 index 凭路径猜测读取
 - **`docs/specs/**`** — 由命令工作流直接指定读取，不走 index 机制
 - **`docs/hooks/**`** — 由命令直接指定读取，不走 index 机制
-- 本协议只管 `docs/harness/` 和 `docs/knowledge/` 两个目录树
+- 本协议只管 `docs/harness/` 和 `docs/knowledge/` 两个目录树，以及第 7 节登记的全域知识源
+- **`docs/knowledge/external-sources.yaml`** — 全域知识源登记配置，不是索引叶子，不出现在 index 中
 - **子目录下的内容文件**（如 `api/index.md`、`database/index.md`）— 它们是 scan agent 的产出物，被根 index 当作普通叶子文件索引，不具备导航索引职责
+
+## 7. 全域知识源
+
+完整规则见 `reference/domain-knowledge-protocol.md`，本节只规定加载时机：
+
+1. 仅 Propose 加载。读取仓库内索引后执行 `knowledge_sources.py resolve --repo-root "{repo_root}"`；`not_declared` 时跳过本节且不提及全域知识。
+2. `usable=true` 时用 `index` 取得有效提交上的 `knowledge/index.md`，按第 1 节相同的三列规则选择叶子，只通过 `read` 读取；不得凭路径猜测读取，也不得直接读取本机知识仓库工作区。
+3. 不可用时声明原因并降级为只按仓库内事实继续；仅 `blocking=true` 时由 Propose 阻断。
+4. Apply 与 Archive 当前不加载全域知识：Apply 以 Spec（含「知识引用」）为唯一依据，Archive 的知识候选只针对仓库内 `docs/knowledge/`。

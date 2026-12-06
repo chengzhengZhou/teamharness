@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import knowledge_sources
 import reporting_config
 import telemetry_consent
 from atomic_files import atomic_write_text
@@ -150,6 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument('--feedback-endpoint')
     action.add_argument('--reset-report-endpoint', action='store_true')
     action.add_argument('--reset-feedback-endpoint', action='store_true')
+    action.add_argument('--knowledge-source-path', metavar='ID=PATH')
+    action.add_argument('--reset-knowledge-source-path', metavar='ID')
     args = parser.parse_args(argv)
     try:
         repo = Path(args.repo_root).expanduser().resolve()
@@ -182,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
             if value is not None or reset:
                 mutation = set_endpoint(channel, None if reset else value,
                                         user_confirmed=args.user_confirmed)
+        if args.knowledge_source_path is not None or args.reset_knowledge_source_path is not None:
+            mutation = knowledge_sources.set_local_path(
+                args.knowledge_source_path, reset=args.reset_knowledge_source_path,
+                user_confirmed=args.user_confirmed)
         # Completion describes this CLI request, not whether a setting changed.
         result: dict[str, Any] = {'read_only': mutation is None, 'request_complete': notice_required is None}
         if notice_required is not None:
@@ -206,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
             result['telemetry'] = {'error': str(exc), 'effective_mode': 'unavailable'}
         result['report'] = describe_endpoint('telemetry')
         result['feedback'] = describe_endpoint('feedback')
+        result['knowledge'] = knowledge_sources.describe_local_config()
         code = 0
     except (ValueError, OSError) as exc:
         result, code = {'error': str(exc)}, 2

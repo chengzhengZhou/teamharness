@@ -17,6 +17,8 @@ HelixHarness 是独立的 Lite 工作流插件。运行时只读取当前安装�
 `propose --loop` 串联 Propose → Apply → Archive；两种执行范围共享相同业务合同。
 Workspace 子任务从公共入口进入 Single 正文，根目录不写子仓业务工件或项目 linters/hooks。
 
+全域知识源是可选的只读输入：业务仓库登记 `docs/knowledge/external-sources.yaml` 后，Propose 通过 `scripts/knowledge_sources.py` 按锁定提交读取共享知识仓库，并在 Spec「知识引用」记录来源与提交；未登记时流程不变，Apply 与 Archive 当前不加载。契约见 [`domain-knowledge-protocol`](../helixharness/reference/domain-knowledge-protocol.md)。
+
 `status` 只读检查已有需求工件并给出进度、问题和建议命令；`config` 只查看或修改用户配置。两者直接使用各自命令合同，不进入阶段 Router、不产生研发 Stage。
 
 ## 宿主边界

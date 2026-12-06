@@ -37,7 +37,7 @@ Propose → Apply → Archive
 - [快速开始](#快速开始)
 - [两个项目的关系](#两个项目的关系)
 - [命令参考与工作流](#命令参考)
-- [多仓 Workspace](#多仓-workspace) · [前端开发](#前端开发)
+- [多仓 Workspace](#多仓-workspace) · [全域知识源](#全域知识源) · [前端开发](#前端开发)
 - [接入使用数据](#接入使用数据) · [问题反馈](#问题反馈)
 - [模型配置](#模型配置) · [版本评测](#版本评测) · [自进化](#自进化)
 - [常见问题](#常见问题)
@@ -238,6 +238,8 @@ flowchart LR
 /helix:config --feedback-endpoint http://127.0.0.1:7860/feedback/report
 /helix:config --reset-report-endpoint
 /helix:config --reset-feedback-endpoint
+/helix:config --knowledge-source-path domain-kb=/abs/path/domain-knowledge
+/helix:config --reset-knowledge-source-path domain-kb
 ```
 
 每次执行一项修改。统计开关必须同时指定 `--scope project|user`；用户级关闭优先于项目级开启，用户级设置属于当前宿主。地址是本机用户配置，独立于统计授权；修改地址不会开启统计，也不会发送请求。恢复默认地址可能仍有接收方，需要停止统计时明确关闭授权。开启前展示数据说明；明确的修改请求不需要重复确认。损坏配置保留原文件并报错。
@@ -293,6 +295,31 @@ workspace/
 ```
 
 根需求确定参与仓库和依赖，各仓保留自己的 Spec、实现任务与验证依据。新增仓库或需要更新关系基线时，使用 `/helix:init --workspace --refresh`。
+
+### 全域知识源
+
+多个业务仓库可以共享一个 Git 知识仓库，保存系统职责、跨系统流程、数据归属等跨仓事实。项目内知识仍放在各仓库的 `docs/knowledge/`。完整契约见[全域知识源协议](../helixharness/reference/domain-knowledge-protocol.md)，后续阶段规划见[设计方案](global-knowledge-design.zh-CN.md)。
+
+在已完成单仓 init 的业务仓库中登记并锁定版本：
+
+```text
+/helix:init --knowledge-source domain-kb=git@git.example.com:arch/domain-knowledge.git@main
+/helix:config --knowledge-source-path domain-kb=/abs/path/domain-knowledge
+/helix:init --knowledge-source-pin
+```
+
+登记文件 `docs/knowledge/external-sources.yaml` 随仓库提交，只记录共享地址、`ref` 和锁定提交；本机检出路径保存在 `~/.helixharness/knowledge/config.json`，不进入仓库。插件只通过 `git show` 读取锁定提交，不会 fetch、提交或推送；需要更新时由你自行 fetch，再执行 `--knowledge-source-pin`。
+
+- Propose 在读取项目知识后按知识仓库索引加载相关条目；实际用到的条目以 `来源@完整提交号` 写入 Spec 的「知识引用」，Spec 本身仍须足以指导实现。
+- 来源不可用（未配置路径、提交缺失等）时默认只提示、继续执行；登记时带 `--required` 才会阻断。未登记的项目行为不变。
+- 当前版本中 Apply 与 Archive 不加载全域知识，也不回写知识仓库。Workspace 根目录暂不支持登记。
+
+维护知识仓库时，可以用插件脚本生成骨架并做质量检查：
+
+```bash
+python3 helixharness/scripts/knowledge_sources.py scaffold --kb-root ./domain-knowledge
+python3 helixharness/scripts/knowledge_sources.py lint --kb-root ./domain-knowledge --stale-days 180
+```
 
 ### 前端开发
 

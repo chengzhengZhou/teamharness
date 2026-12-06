@@ -144,6 +144,13 @@ Apply 基线的仓回到 applying。完成上述校验后本 Propose job 即结�
 4. 在第一轮问题前用 `已加载：<实际项目入口路径及加载状态，或“项目入口缺失/冲突”及声明路径；索引和叶子列表>` 声明实际加载范围。索引缺失时必须如实声明缺失，并从代码、配置、测试和迁移文件补足事实来源；不得声称已读取不存在或未读取的文档，也不自动调用 Init 或 Status。
 5. 每个需要用户决定的问题都应给出足够的仓库事实及其事实来源；事实不足时先继续调查，不能把可由仓库回答的问题交给用户。
 6. 数据库相关需求只读取仓库内知识、DDL、migration、ORM 与测试；禁止自动连接或查询任何真实数据库。
+7. 读取仓库内索引后执行全域知识源解析：
+
+   ```bash
+   {helix_python} "{plugin_root}/scripts/knowledge_sources.py" resolve --repo-root "{repo_root}"
+   ```
+
+   返回 `status=not_declared` 时跳过本步且不提及全域知识。`usable=true` 时完整遵循 `reference/domain-knowledge-protocol.md` 第 7 节：用 `index` / `read` 按相同加载时机读取相关全域条目，加载声明追加 `外部：<来源>@<短提交>（<索引与叶子>）`，并按其事实优先级使用；涉及其他系统的问题可把全域条目作为事实来源。不可用时在加载声明中写明原因并降级，涉及其他系统的事实按待确认处理，不自动执行 fetch、config 或 pin。只有返回 `blocking=true` 时，说明原因与 `hint` 后以 `blocked + prerequisite_missing` 结束本阶段。
 
 ## 2. 需求决策树
 
@@ -242,6 +249,8 @@ Tasks 增加 `Revision` 列，原本没有修订号的旧行标为 `R-00`；旧 
 5. Testing Decisions
 6. Out of Scope
 7. Further Notes
+
+本次实际依赖了全域知识条目时，在 Further Notes 下按 `reference/domain-knowledge-protocol.md` 第 8 节追加 `### 知识引用`，记录 `来源@完整提交号`、条目编号或文件和用途；不写本机路径。被引用事实影响行为时，同时写入对应 AC 或 `D-NN`，Spec 必须不依赖知识仓库即可指导实现。未使用全域知识时不写该节。
 
 Testing Decisions 优先选择仓库现有最高层公共 seam。测试 seam 必须作为需求决策树 frontier 的用户确认内容或共享理解中的明确确认项；正式 Spec 写入 `testing_seam_confirmed: true`，未确认不得进入 ready。User Stories / Acceptance Criteria 中的每项可验收行为必须使用稳定的 `AC-01`、`AC-02` 编号；Implementation Decisions 使用 `D-01`、`D-02` 编号。不得刻意扩写成完整 PRD，也不得写具体文件路径、执行步骤或实际验证结果。
 

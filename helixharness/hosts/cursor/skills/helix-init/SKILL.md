@@ -1,6 +1,6 @@
 ---
 name: helix-init
-description: "HelixHarness 初始化入口。默认初始化单服务仓库；传入 --workspace 时初始化多仓 workspace，并生成 workspace registry 与服务关系基线。"
+description: "HelixHarness 初始化入口。默认初始化单服务仓库；传入 --workspace 时初始化多仓 workspace，并生成 workspace registry 与服务关系基线；传入 --knowledge-source 时只登记全域知识源。"
 disable-model-invocation: true
 ---
 

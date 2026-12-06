@@ -1,0 +1,4 @@
+# 按目录指定维护人；将示例团队替换为实际团队。
+*                      @example-org/architecture
+/knowledge/systems/    @example-org/architecture
+/knowledge/data/       @example-org/architecture

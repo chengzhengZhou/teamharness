@@ -37,7 +37,7 @@ Install **HelixHarness** for everyday development. Add **helixharness-platform**
 - [Quick Start](#quick-start)
 - [How the Two Projects Fit Together](#how-the-two-projects-fit-together)
 - [Commands and Workflow](#commands)
-- [Multi-repo Workspace](#multi-repo-workspace) · [Frontend Development](#frontend-development)
+- [Multi-repo Workspace](#multi-repo-workspace) · [Global Knowledge Source](#global-knowledge-source) · [Frontend Development](#frontend-development)
 - [Connect Usage Data](#connect-usage-data) · [Feedback](#feedback)
 - [Model Configuration](#model-configuration) · [Version Evaluation](#version-evaluation) · [Evolution](#evolution)
 - [Troubleshooting](#troubleshooting)
@@ -237,6 +237,8 @@ There are nine public commands. `--loop` is an option on `propose`. The examples
 /helix:config --feedback-endpoint http://127.0.0.1:7860/feedback/report
 /helix:config --reset-report-endpoint
 /helix:config --reset-feedback-endpoint
+/helix:config --knowledge-source-path domain-kb=/abs/path/domain-knowledge
+/helix:config --reset-knowledge-source-path domain-kb
 ```
 
 Execute one change at a time. Telemetry changes require `--scope project|user`; user-level disabling overrides project-level enabling, within the current host. Addresses are local user settings, separate from consent. Changing an address neither enables telemetry nor sends a request. Reset restores the published default, which may still name a recipient; explicitly disable consent to stop telemetry. The data notice is shown before enabling; an explicit change request does not require repeated confirmation. Corrupt configuration files are preserved and reported.
@@ -292,6 +294,31 @@ Create a cross-repo feature from the Workspace root:
 ```
 
 The root requirement identifies repositories and dependencies. Each repository keeps its own Spec, implementation tasks, and verification evidence. When repositories are added or relationships need refreshing, run `/helix:init --workspace --refresh`.
+
+### Global Knowledge Source
+
+Several application repositories can share one Git knowledge repository for cross-repository facts such as system responsibilities, cross-system flows and data ownership. Project knowledge stays in each repository's `docs/knowledge/`. See the [global knowledge protocol](../helixharness/reference/domain-knowledge-protocol.md) for the full contract and the [design](global-knowledge-design.md) for later phases.
+
+In an application repository that has completed single-repository init, register the source and pin a version:
+
+```text
+/helix:init --knowledge-source domain-kb=git@git.example.com:arch/domain-knowledge.git@main
+/helix:config --knowledge-source-path domain-kb=/abs/path/domain-knowledge
+/helix:init --knowledge-source-pin
+```
+
+The registration file `docs/knowledge/external-sources.yaml` is committed with the repository and records only the shared remote, `ref` and pinned commit. The local checkout path lives in `~/.helixharness/knowledge/config.json` and never enters the repository. The plugin reads the pinned commit through `git show` only; it never fetches, commits or pushes. To move forward, fetch yourself and run `--knowledge-source-pin` again.
+
+- Propose loads relevant entries through the knowledge repository index after reading project knowledge. Entries it actually relies on are recorded in the Spec's "Knowledge references" as `source@full-commit`; the Spec itself must still be sufficient to guide implementation.
+- When the source is unavailable (no local path, missing commit and so on), the workflow warns and continues by default; it blocks only if the source was registered with `--required`. Unregistered projects behave as before.
+- In the current release, Apply and Archive do not load global knowledge or write back to the knowledge repository. Workspace roots cannot register a source yet.
+
+Knowledge repository maintainers can create a skeleton and run quality checks with the plugin script:
+
+```bash
+python3 helixharness/scripts/knowledge_sources.py scaffold --kb-root ./domain-knowledge
+python3 helixharness/scripts/knowledge_sources.py lint --kb-root ./domain-knowledge --stale-days 180
+```
 
 ### Frontend Development
 

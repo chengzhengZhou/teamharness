@@ -1,5 +1,5 @@
 ---
-description: "HelixHarness 初始化入口。默认初始化单服务仓库；传入 --workspace 时初始化多仓 workspace，并生成 workspace registry 与服务关系基线。"
+description: "HelixHarness 初始化入口。默认初始化单服务仓库；传入 --workspace 时初始化多仓 workspace，并生成 workspace registry 与服务关系基线；传入 --knowledge-source 时只登记全域知识源。"
 ---
 
 > HelixHarness 公共命令唯一契约：本文件同时承载 init 的完整业务步骤和原生命令分发表面。所有宿主都必须通过当前 `resources.command_projection` 加载本文件，并使用预绑定 Host Context；完整读取 `reference/workflow-projection-protocol.md`、`reference/host-runtime-protocol.md`、`reference/tool-semantics.md`、当前 `resources.runtime`、`resources.subagent_protocol`、`resources.project_config`、`resources.project_hooks` 和 `resources.telemetry_protocol`，不得再读取其他 init command/workflow 补充业务语义。
@@ -142,13 +142,16 @@ $ARGUMENTS
 | `--workspace` | 初始化多 git 仓库 workspace | `/helix:init --workspace` |
 | `--repos <paths...>` | workspace 初始化时显式指定 repo 路径 | `/helix:init --workspace --repos ../order-api ../coupon-api ./web-console` |
 | `--refresh` | workspace 已初始化时强制重新扫描并刷新 registry 与服务关系基线（默认已 init 则幂等跳过） | `/helix:init --workspace --refresh` |
+| `--knowledge-source <id>=<remote>[@<ref>]` | 只登记全域知识源（已完成单仓 init 的仓库）；可追加 `--required` | `/helix:init --knowledge-source domain-kb=git@git.example.com:arch/domain-knowledge.git@main` |
+| `--knowledge-source-pin [<ref-or-commit>]` | 只把已登记全域知识源锁定到指定版本，省略时锁定 `ref` 的本机最新提交 | `/helix:init --knowledge-source-pin` |
 
 ## 入口判断
 
 解析 `$ARGUMENTS`：
 
+- 含 `--knowledge-source` 或 `--knowledge-source-pin` → 执行 **全域知识源登记**
 - 含 `--workspace` → 执行 **Workspace 初始化**
-- 不含 `--workspace` → 执行既有 **服务仓库初始化**
+- 其他 → 执行既有 **服务仓库初始化**
 
 `/helix:init --workspace` 是 workspace 模式的唯一初始化入口；不要引入新的 `/helix:workspace init` 命令。
 
@@ -160,6 +163,28 @@ $ARGUMENTS
 - **不存在，或带 `--refresh`** → 正常执行 W0→W1（含 W1.5 完成验收）→W2。
 
 幂等判定**只看 `helixharness.workspace.yaml` 单个文件**；不在此重复检查 service-catalog/graph 等基线（实际执行 init 时由 W1.5 在 W1 之后兜底验收 8 项产物）。`--refresh` 是刷新 workspace registry 与服务关系基线的唯一入口；默认（无 `--refresh`）幂等跳过。
+
+## 全域知识源登记
+
+本模式只读写 `docs/knowledge/external-sources.yaml`，完整规则见 `reference/domain-knowledge-protocol.md`。它不执行 Git 预检、项目类型检测、扫描、bootstrap、统计 consent、命令指引或 hooks 合并，不写 init state，也不修改其他知识文件。
+
+1. `--knowledge-source` 与 `--knowledge-source-pin` 互斥，且不得与 `--workspace`、`--knowledge`、`--repos`、`--refresh` 组合；`--required` 只能与 `--knowledge-source` 同用。违反时说明用法并停止，不做部分写入。
+2. 用户在命令中给出的参数就是本次写入授权。登记执行：
+
+   ```bash
+   {helix_python} "{plugin_root}/scripts/knowledge_sources.py" declare --repo-root "{repo_root}" --source-spec "{source_spec}" --user-confirmed
+   ```
+
+   用户带 `--required` 时追加 `--required`。锁定执行：
+
+   ```bash
+   {helix_python} "{plugin_root}/scripts/knowledge_sources.py" pin --repo-root "{repo_root}" --user-confirmed
+   ```
+
+   用户给出版本时追加 `--to "{ref_or_commit}"`。
+3. 退出 2 时按 `reason` 说明并停止：`knowledge_index_missing` 提示先执行 `/helix:init`；`already_declared` 说明可手工编辑登记文件或使用 `--knowledge-source-pin`；`workspace_unsupported` 说明 Workspace 根目录暂不支持登记；`not_configured`、`commit_missing` 等来源状态原样展示 `hint`。不得手写或修补登记文件来绕过拒绝。
+4. 成功后展示登记来源、`remote`、`ref`、锁定提交和 `resolve` 状态。`not_configured` 时提示 `/helix:config --knowledge-source-path {id}=<absolute-path>`；`commit_missing` 时展示 fetch 提示，由用户自行执行。
+5. 提醒用户检查并自行提交 `docs/knowledge/external-sources.yaml`；不自动暂存、提交或推送，也不自动 fetch 知识仓库。
 
 ## Workspace 初始化
 

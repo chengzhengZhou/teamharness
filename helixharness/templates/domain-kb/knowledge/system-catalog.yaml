@@ -1,0 +1,12 @@
+version: 1
+systems:
+  - id: example-service
+    name: Example Service
+    responsibility: 创建并维护示例订单
+    owner_team: example-team
+    repository: example-org/example-service
+  - id: example-consumer
+    name: Example Consumer
+    responsibility: 订阅示例订单事件并更新下游视图
+    owner_team: example-team
+    repository: example-org/example-consumer

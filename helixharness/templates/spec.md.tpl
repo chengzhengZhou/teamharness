@@ -36,5 +36,12 @@ branch: {current-branch}
 
 - {可选；仅保留不阻断实现且无法归入上述章节的补充信息}
 
+<!-- Only when global knowledge items were used (reference/domain-knowledge-protocol.md §8):
+### 知识引用
+| 来源@提交 | 条目/文件 | 用途 |
+|---|---|---|
+| {source-id}@{full-commit} | {GK-XXX-NNN}（{knowledge/path.md}） | {AC-NN / D-NN 的依据} |
+-->
+
 <!-- Bug Fix repair mode only: add frontmatter repair_revision: N and append a
 Repair Revisions table with Revision | Repair Key | Kind | Source SHA-256 | Summary. -->

@@ -1,6 +1,6 @@
 ---
 name: config
-description: "查看或修改 HelixHarness 用户配置：统计授权、作用范围、统计与反馈上报地址。"
+description: "查看或修改 HelixHarness 用户配置：统计授权、作用范围、统计与反馈上报地址、全域知识源本机路径。"
 triggers:
   - /helix:config
 ---
