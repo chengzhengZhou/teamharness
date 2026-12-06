@@ -110,7 +110,7 @@ class ClaudeCommandScenariosTest(unittest.TestCase):
             fixture.write_evidence(body="Synthetic evidence fixture; no model review was run.\n")
         return fixture
 
-    def test_relocated_bundle_binds_nine_native_commands_and_eight_methods(self):
+    def test_relocated_bundle_binds_nine_native_commands_and_method_skills(self):
         preflight = self.process(["sh", self.plugin / "scripts/runtime_preflight.sh", "check"])
         self.assertTrue(json.loads(preflight.stdout)["ok"])
         conflicting = {**self.env, "CODEX_THREAD_ID": "synthetic-other-host",
@@ -132,7 +132,9 @@ class ClaudeCommandScenariosTest(unittest.TestCase):
         methods = {path.parent.name for path in (self.plugin / "skills").glob("*/SKILL.md")}
         self.assertEqual(methods, {"brainstorming", "code-review", "tdd", "systematic-debugging",
                                   "git-diff-impact", "d-d2c", "d2c-fidelity-evaluator", "feedback",
-                                  "domain-knowledge"})
+                                  "domain-knowledge", "clarify-requirements",
+                                  "maintain-system-context", "decompose-requirements-to-systems",
+                                  "design-system-details", "review-design-artifacts"})
         for name in sorted(COMMANDS | methods):
             with self.subTest(entry=name):
                 canonical = f"commands/{name}.md" if name in COMMANDS else f"skills/{name}/SKILL.md"

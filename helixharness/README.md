@@ -44,6 +44,8 @@ OpenCode 适配使用原生工具和会话 Hook，但未提供等价的 SessionS
 
 可选的 [domain-knowledge](skills/domain-knowledge/SKILL.md) 在全域知识仓库中使用：读取 Archive 生成的回写分支或 outbox 补丁，逐条目合入、标记冲突与废弃状态、登记来源并运行 `knowledge_sources.py lint`。只修改知识仓库工作区，不提交、不推送；规则见 [全域知识源协议](reference/domain-knowledge-protocol.md)。
 
+可按需显式调用五个设计预研 Skill 完成需求澄清、现状盘点、系统拆解、单系统详设和设计评审。它们默认只交付会话摘要；由用户把摘要交给 Propose，执行仍由 HelixHarness 负责。见[使用指南](../docs/user-guide.zh-CN.md#设计预研与交接)。
+
 ## 项目结构
 
 `commands/*.md` 保存公共入口和路由消费；Propose / Apply / Archive / Bug Fix 的单仓完整正文在 `workflows/single/`，跨仓协调正文在 `workflows/workspace/`。Router 根据 `execution_scope` 返回唯一工作流路径；Init / UT / Update / Status / Config 保持各自公共命令合同。

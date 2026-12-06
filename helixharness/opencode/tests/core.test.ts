@@ -103,6 +103,16 @@ describe("plugin resources", () => {
     );
     expect(brainstorming?.autoinvoke).toBe(false);
     expect(codeReview?.autoinvoke).toBe(true);
+    for (const name of [
+      "clarify-requirements",
+      "decompose-requirements-to-systems",
+      "design-system-details",
+      "maintain-system-context",
+      "review-design-artifacts",
+    ]) {
+      expect(plugin.skills.find((skill) => skill.id === `helix-${name}`)?.autoinvoke).toBe(false);
+      expect(plugin.skills.some((skill) => skill.id === `helix-eng-${name}`)).toBe(false);
+    }
   });
 });
 

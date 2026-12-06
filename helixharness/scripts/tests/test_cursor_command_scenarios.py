@@ -116,7 +116,7 @@ class CursorCommandScenariosTest(unittest.TestCase):
             fixture.write_evidence(body="Synthetic evidence fixture; no model review was run.\n")
         return fixture
 
-    def test_relocated_bundle_resolves_all_nine_commands_and_eight_methods_without_checkout_imports(self):
+    def test_relocated_bundle_resolves_nine_commands_and_method_skills_without_checkout_imports(self):
         preflight = self.process(["sh", self.plugin / "scripts/runtime_preflight.sh", "check"])
         self.assertTrue(json.loads(preflight.stdout)["ok"])
         conflicting = {**self.env, "CODEX_THREAD_ID": "synthetic-other-host", "CLAUDE_SESSION_ID": "synthetic-claude",
@@ -131,7 +131,7 @@ class CursorCommandScenariosTest(unittest.TestCase):
             self.assertTrue(path.is_relative_to(self.plugin))
             self.assertTrue(path.is_file())
         canonical_methods = {path.parent.name for path in (self.plugin / "skills").glob("*/SKILL.md")}
-        self.assertEqual(len(canonical_methods), 9)
+        self.assertEqual(len(canonical_methods), 14)
         for name in sorted(COMMANDS | canonical_methods):
             with self.subTest(entry=name):
                 receipt = self.entry(name)

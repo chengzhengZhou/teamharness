@@ -673,7 +673,7 @@ The repository contains two independently installable projects:
     └── evolution/      # Capability catalog, hypotheses, experiments, candidates
 ```
 
-`skills/` contains nine reusable methods and auxiliary capabilities:
+`skills/` contains fourteen reusable methods and auxiliary capabilities:
 
 | Skill | Purpose | Used by |
 | --- | --- | --- |
@@ -686,12 +686,23 @@ The repository contains two independently installable projects:
 | [`systematic-debugging`](../helixharness/skills/systematic-debugging/SKILL.md) | Reproduce failures, test hypotheses, identify causes, and verify fixes | Standalone, explicitly invoked by the user |
 | [`feedback`](../helixharness/skills/feedback/SKILL.md) | Submit HelixHarness usage issues | Standalone; requires a running platform and configured destination |
 | [`domain-knowledge`](../helixharness/skills/domain-knowledge/SKILL.md) | Merge Archive write-back suggestions into a global knowledge repository, resolve conflicts, and run lint | Standalone, explicitly invoked in the knowledge repository |
+| [`clarify-requirements`](../helixharness/skills/clarify-requirements/SKILL.md) | Clarify goals, scope, and blocking decisions | Optional, before Propose |
+| [`maintain-system-context`](../helixharness/skills/maintain-system-context/SKILL.md) | Map current responsibilities, flows, and data ownership without editing knowledge | Optional, before Propose |
+| [`decompose-requirements-to-systems`](../helixharness/skills/decompose-requirements-to-systems/SKILL.md) | Map requirements to system responsibilities and delivery boundaries | Optional, before Propose |
+| [`design-system-details`](../helixharness/skills/design-system-details/SKILL.md) | Design verifiable contracts for one system | Optional, before Propose |
+| [`review-design-artifacts`](../helixharness/skills/review-design-artifacts/SKILL.md) | Check design traceability, consistency, and evidence | Optional, before Propose |
 
-Codex and Cursor each install these nine method skills alongside the nine public entry skills; Claude Code discovers the root `skills/` directly; OpenCode registers the same root files as `helix-<name>` method skills; Qoder declares both skill roots in `.qoder-plugin/plugin.json`, so it sees these nine method skills plus nine `helix:<command>` entry skills. The four lifecycle commands still use the workflow router; `status` and `config` do not advance development stages. Auxiliary skills do not add development stages; formal Spec/Tasks, progress tracking, and completion checks remain owned by those stages.
+Codex and Cursor each install these fourteen method skills alongside the nine public entry skills. Claude Code discovers root `skills/`, OpenCode registers them as `helix-<name>`, and Qoder declares both method and public entry skill roots. Auxiliary skills do not add development stages; formal Spec/Tasks, progress tracking, and completion checks remain owned by the workflow.
 
 `git-diff-impact` requires no Init, active feature, or platform service. For example: “Use HelixHarness git-diff-impact to analyze uncommitted changes, --no-save.” You may instead specify two commits or branches and optional `--req` / `--design` documents. Markdown reports default to `diff-impact-reports/`; `--out` selects another location. The skill does not fix code or change review verdicts.
 
 `code-review` and `tdd` currently operate within HelixHarness: review requires an active Spec and Apply review baseline; TDD requires testing boundaries already agreed in the Spec. Neither currently provides a standalone mode without that context.
+
+### Design discovery and handoff
+
+For unclear or cross-system changes, explicitly invoke whichever design skills you need: clarify → map the current system → decompose responsibilities → design each affected system → review the design. You can reuse existing notes or skip steps. These skills return summaries by default, use the registered project/global knowledge read-only, and never write implementation or formal feature artifacts.
+
+When ready, pass the summary or a saved note to `/helix:propose <feature> <summary-or-path>` in the coding assistant. Propose checks current evidence, carries forward confirmed decisions, and resolves outstanding questions before writing the formal Spec and Tasks. Continue with `/helix:apply` and `/helix:archive`, or use Propose `--loop`. This does not import the upstream implementation pipeline or replace Apply's code review. See the [design handoff contract](../helixharness/reference/engineering-design-handoff.md).
 
 ### Start with an idea or a failure
 

@@ -1,0 +1,5 @@
+interface:
+  display_name: "helix:review-design-artifacts"
+  short_description: "设计评审：独立核对澄清、系统拆解和详设的追踪、一致性及事实依据，报告阻断项与建议。"
+policy:
+  allow_implicit_invocation: false

@@ -674,7 +674,7 @@ Candidate 生成在普通用户（包括 macOS 本地用户）下默认使用 Co
     └── evolution/      # 能力目录、假设、实验和候选
 ```
 
-`skills/` 包含九项复用方法与辅助能力：
+`skills/` 包含十四项复用方法与辅助能力：
 
 | 技能 | 作用 | 使用位置 |
 | --- | --- | --- |
@@ -687,12 +687,23 @@ Candidate 生成在普通用户（包括 macOS 本地用户）下默认使用 Co
 | [`systematic-debugging`](../helixharness/skills/systematic-debugging/SKILL.md) | 复现异常、验证假设、定位根因与验证修复 | 由用户明确调用，独立使用 |
 | [`feedback`](../helixharness/skills/feedback/SKILL.md) | 提交 HelixHarness 使用问题 | 独立辅助能力；需启动平台并配置地址 |
 | [`domain-knowledge`](../helixharness/skills/domain-knowledge/SKILL.md) | 把 Archive 回写建议合入全域知识仓库、处理冲突并运行 lint | 在知识仓库中由用户明确调用，独立使用 |
+| [`clarify-requirements`](../helixharness/skills/clarify-requirements/SKILL.md) | 澄清目标、范围和阻断决策 | Propose 前按需调用 |
+| [`maintain-system-context`](../helixharness/skills/maintain-system-context/SKILL.md) | 盘点系统职责、链路和数据归属，不改知识库 | Propose 前按需调用 |
+| [`decompose-requirements-to-systems`](../helixharness/skills/decompose-requirements-to-systems/SKILL.md) | 把需求映射到系统职责和交付边界 | Propose 前按需调用 |
+| [`design-system-details`](../helixharness/skills/design-system-details/SKILL.md) | 细化一个系统的可验收设计契约 | Propose 前按需调用 |
+| [`review-design-artifacts`](../helixharness/skills/review-design-artifacts/SKILL.md) | 核对设计追踪、一致性和证据 | Propose 前按需调用 |
 
-Codex 与 Cursor 安装目录各包含九个公开入口 Skill 和上述九个方法 Skill；Claude Code 直接发现根 `skills/`；OpenCode 从相同根文件注册 `helix-<name>` 方法 Skill；Qoder 在 `.qoder-plugin/plugin.json` 中同时声明两个 skill 根，因此可见上述九个方法 Skill 与九个 `helix:<command>` 入口 Skill。四个生命周期命令继续使用工作流路由；`status`、`config` 与辅助 Skill 不增加研发阶段。正式 Spec/Tasks、执行进度和完成验证仍由对应研发阶段负责。
+Codex 与 Cursor 各安装十四个方法 Skill 和九个公开入口 Skill；Claude Code 发现根 `skills/`，OpenCode 注册为 `helix-<name>`，Qoder 同时声明方法和公开入口两个 Skill 根。辅助 Skill 不增加研发阶段；正式 Spec/Tasks、执行进度和完成验证仍由工作流负责。
 
 `git-diff-impact` 无需 Init、活跃 feature 或平台服务。示例：“使用 HelixHarness git-diff-impact，分析当前未提交改动，--no-save”；也可明确提供两个提交或分支，以及 `--req` / `--design` 文档。默认保存 Markdown 到 `diff-impact-reports/`，`--out` 可指定位置。它不自动修复代码，也不改变评审结论。
 
 `code-review` 和 `tdd` 当前是 HelixHarness 流程内方法：前者依赖活跃 Spec 和 Apply 评审基线，后者依赖 Spec 中已确认的测试边界。它们尚不支持脱离这些上下文的独立模式。
+
+### 设计预研与交接
+
+需求还不清楚或涉及多个系统时，在编码助手里按需显式调用设计技能：澄清 → 现状 → 系统拆解 → 逐系统详设 → 设计评审。已有结论可直接复用，不要求走完五步。技能默认只返回会话摘要，按需只读加载项目知识和登记的全域知识，不写实现或正式需求工件。
+
+准备好后，在编码助手里执行 `/helix:propose <需求名> <摘要或文件路径>`。Propose 核验现有证据、复用已确认的决定、补齐未决项，确认后生成正式 Spec 和 Tasks。随后执行 `/helix:apply`、`/helix:archive`，或在 Propose 时加 `--loop`。不引入上游的执行流水线，设计评审也不代替 Apply 的代码评审。详见[设计交接协议](../helixharness/reference/engineering-design-handoff.md)。
 
 ### 从想法或异常开始
 

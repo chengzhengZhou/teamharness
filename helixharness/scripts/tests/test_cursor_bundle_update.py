@@ -83,6 +83,8 @@ class CursorFullBundleUpdateTests(unittest.TestCase):
                 selected.add(relative.as_posix())
             self.assertIn("scripts/update_hosts/cursor.py", selected)
             self.assertIn("hosts/cursor/hooks.json", selected)
+            self.assertIn("reference/engineering-design-handoff.md", selected)
+            self.assertIn("skills/design-system-details/references/output-template.md", selected)
             native_files = ("package.json", "opencode/index.ts", "opencode/core.ts", "opencode/project-checks.ts", "opencode/ut-state.ts")
             for name in native_files[:3]:
                 self.assertIn(name, selected)
@@ -167,7 +169,7 @@ class CursorFullBundleUpdateTests(unittest.TestCase):
             commands = json.loads((plugin / "hosts/cursor/command-projection.json").read_text())["entrypoints"]
             self.assertEqual(len(commands), 9)
             methods = list((plugin / "skills").glob("*/SKILL.md"))
-            self.assertEqual(len(methods), 9)
+            self.assertEqual(len(methods), 14)
             for method in methods:
                 receipt = run(plugin / "scripts/cursor_skill_projection.py", "--resolve-entry", str(plugin / "hosts/cursor/skills" / ("helix-" + method.parent.name) / "SKILL.md"))
                 self.assertEqual(receipt["entry_kind"], "method")

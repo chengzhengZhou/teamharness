@@ -16,7 +16,7 @@ Workspace 根不要求是 Git 仓库，也不启动一份伪造的跨 Git HelixH
 
 ## 2. 收敛跨仓决策
 
-按照 HelixHarness Propose 的 design-tree 与共享理解规则调查 Workspace 入口、registry、各目标 repo 的 Harness/Knowledge/代码事实，并一次展示当前完整 frontier。除单仓通常决策外，必须关闭这些跨仓决策：
+按照 HelixHarness Propose 的 design-tree 与共享理解规则调查 Workspace 入口、registry、各目标 repo 的 Harness/Knowledge/代码事实，并一次展示当前完整 frontier。用户提供讨论摘要或设计预研产物时，按 [设计预研与交接](../../reference/engineering-design-handoff.md#交给-propose) 复核并复用仍成立的已确认决定。阻断项和冲突进入对应决策分支，不自动运行预研或视为已确认。除单仓通常决策外，必须关闭这些跨仓决策：
 
 - 纳入交付的 repo、每个 repo 的 `write|read` 模式、职责和非目标；
 - 服务、接口、事件、数据模型和错误语义的 owner/consumer；

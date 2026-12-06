@@ -1,0 +1,5 @@
+interface:
+  display_name: "helix:clarify-requirements"
+  short_description: "需求澄清：从用户给出的需求提取目标、范围、业务规则和可验收结果，先处理阻断问题。供用户在 Propose 前显式调用。"
+policy:
+  allow_implicit_invocation: false

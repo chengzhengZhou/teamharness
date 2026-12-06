@@ -85,5 +85,38 @@ class ReferenceContractsTest(unittest.TestCase):
         self.assertIn('disable-model-invocation: true', skill)
         self.assertIn('knowledge_sources.py" lint', skill)
 
+    def test_design_skills_are_explicit_methods_with_packaged_handoff(self):
+        methods = {
+            'clarify-requirements',
+            'maintain-system-context',
+            'decompose-requirements-to-systems',
+            'design-system-details',
+            'review-design-artifacts',
+        }
+        self.assertTrue(methods.isdisjoint(path.stem for path in ROOT.glob('commands/*.md')))
+        for name in methods:
+            self.assertFalse((ROOT / 'skills' / f'eng-{name}').exists())
+            self.assertFalse((ROOT / 'hosts/codex/skills' / f'eng-{name}').exists())
+            self.assertFalse((ROOT / 'hosts/cursor/skills' / f'helix-eng-{name}').exists())
+        handoff = ROOT / 'reference/engineering-design-handoff.md'
+        for name in methods:
+            with self.subTest(skill=name):
+                skill = ROOT / 'skills' / name / 'SKILL.md'
+                text = skill.read_text()
+                self.assertIn('disable-model-invocation: true', text.split('---')[1])
+                links = [(skill.parent / target).resolve() for target in re.findall(r'\]\(([^)]+)\)', text)]
+                self.assertIn(handoff, links)
+                for target in links:
+                    self.assertTrue(target.is_relative_to(ROOT) and target.is_file(), target)
+                metadata = ROOT / 'hosts/codex/skills' / name / 'agents/openai.yaml'
+                self.assertIn('allow_implicit_invocation: false', metadata.read_text())
+        contract = handoff.read_text()
+        for term in ('不自动串联', '默认只在会话里输出', '--commit', '/helix:propose', '不替代代码评审'):
+            self.assertIn(term, contract)
+        for scope in ('single', 'workspace'):
+            propose = (ROOT / f'workflows/{scope}/propose.md').read_text()
+            self.assertIn('reference/engineering-design-handoff.md#交给-propose', propose)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,5 @@
+interface:
+  display_name: "helix:decompose-requirements-to-systems"
+  short_description: "系统拆解：根据已澄清的需求和现状证据，分配跨系统职责、数据归属、交付边界与依赖。供用户在 Propose 前显式调用。"
+policy:
+  allow_implicit_invocation: false

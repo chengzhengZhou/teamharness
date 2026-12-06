@@ -1,0 +1,5 @@
+interface:
+  display_name: "helix:maintain-system-context"
+  short_description: "现状盘点：从代码、项目知识及锁定的全域知识梳理系统职责、链路、数据归属与冲突。供用户在 Propose 前显式调用，不改知识库。"
+policy:
+  allow_implicit_invocation: false
