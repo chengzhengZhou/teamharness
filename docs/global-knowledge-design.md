@@ -2,7 +2,7 @@
 
 [中文](global-knowledge-design.zh-CN.md)
 
-> Status: **P0 and P1 are implemented; P2–P4 are not.** The authoritative contract for the implemented part is `helixharness/reference/domain-knowledge-protocol.md`. P2–P4 content below is still a plan: in the current release, Apply and Archive do not load global knowledge.
+> Status: **P0–P4 are implemented.** The authoritative contract is `helixharness/reference/domain-knowledge-protocol.md`; this document keeps the design rationale, and the protocol wins wherever details such as subcommand arguments differ.
 
 ## 0. Background and goals
 
@@ -166,11 +166,12 @@ All reads use `git -C <local-path> show <commit>:<path>`, so they always read th
 | Subcommand | Purpose |
 |---|---|
 | `resolve --repo-root R` | Source status, pinned commit, latest commit of `ref`, commits behind |
-| `index --source S [--commit C]` | Parsed rows of `knowledge/index.md` |
-| `read --source S --path P [--commit C]` | Reads only files indexed at that commit; per-read size limit, truncation flagged |
-| `pin --source S [--to <ref>]` | Updates `pinned_commit` only on user request; an ordinary business file change committed by the user |
-| `outbox --source S --feature F --suggestions-json J` | Writes the write-back record and patch (§10.2) |
-| `writeback --source S --feature F --suggestions-json J --confirmed` | Creates a branch in the local knowledge repository and writes files (§10.3) |
+| `index --repo-root R [--commit C]` | Parsed rows of `knowledge/index.md` |
+| `read --repo-root R --path P [--commit C]` | Reads only files indexed at that commit; per-read size limit, truncation flagged |
+| `pin --repo-root R [--to <ref>]` | Updates `pinned_commit` only on user request; an ordinary business file change committed by the user |
+| `spec-refs --repo-root R --spec S` | Parses the Spec "Knowledge references" so Apply and Archive read the recorded commit |
+| `outbox --repo-root R --suggestions -` | Writes the write-back record and patch (§10.2); the suggestion JSON arrives on stdin |
+| `writeback --repo-root R --suggestions - --confirmed` | Creates a branch in the local knowledge repository and writes files (§10.3) |
 | `lint --kb-root K` | Knowledge repository quality checks (§4.3) |
 
 `resolve` statuses:
@@ -332,7 +333,7 @@ A new auxiliary Skill `domain-knowledge` (standalone like brainstorming and git-
 - `reference/domain-knowledge-protocol.md` (protocol body)
 - `templates/knowledge/external-sources.yaml.tpl`, `templates/knowledge/writeback.md.tpl`
 - `templates/domain-kb/` (repository skeleton: `KNOWLEDGE.md`, `knowledge/index.md`, item examples)
-- `skills/domain-knowledge/SKILL.md` with Codex, Cursor and Qoder entry projections and OpenCode registration
+- `skills/domain-knowledge/SKILL.md` with Codex and Cursor entry projections; Claude Code, Qoder and OpenCode discover the root `skills/` directly
 
 **Modified**
 
@@ -361,8 +362,8 @@ A new auxiliary Skill `domain-knowledge` (standalone like brainstorming and git-
 |---|---|---|---|
 | P0 | Repository specification, skeleton templates, `lint`; migrate the first global knowledge from existing architecture documents | None | Implemented (`scaffold`, `lint`); each team migrates its first knowledge in its own knowledge repository |
 | P1 | Registration file, local mapping, `resolve` / `index` / `read` / `pin`; loading protocol and Propose integration; Spec "Knowledge references" | Only when registered | Implemented |
-| P2 | Apply loads by Spec references | Only when registered | Not implemented |
-| P3 | Archive write-back: `outbox`, `writeback`; `domain-knowledge` maintenance Skill | Never blocks archiving | Not implemented |
-| P4 | Workspace Init / Propose / Archive integration | Only when registered | Not implemented |
+| P2 | Apply loads by Spec references | Only when registered | Implemented |
+| P3 | Archive write-back: `outbox`, `writeback`; `domain-knowledge` maintenance Skill | Never blocks archiving | Implemented |
+| P4 | Workspace Init / Propose / Archive integration | Only when registered | Implemented |
 
 P1 delivers most of the value: Propose sees cross-system facts and the version it reads is reproducible.

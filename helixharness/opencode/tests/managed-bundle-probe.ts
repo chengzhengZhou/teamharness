@@ -32,7 +32,7 @@ if (mode === "setup") {
       async prompt(input: any) { prompts.push(input); },
     },
   });
-  assert.equal(commands.length, 9); assert.equal(skills.length, 8); assert.equal(agents.length, 17);
+  assert.equal(commands.length, 9); assert.equal(skills.length, 9); assert.equal(agents.length, 17);
   assert(agents.includes("helix-worker")); assert(hooks.includes("experimental.idle"));
   await commands.find(command => command.name === "helix:status").execute({ sessionID: "ses_bundle", prompt: { text: "--help" } });
   assert(prompts[0].text.includes(`plugin_root: \`${fs.realpathSync(root)}\``));
@@ -50,7 +50,7 @@ if (mode === "setup") {
     const skills = await native.data("/api/skill");
     const agents = await native.data("/api/agent");
     assert.equal(commands.filter((item: any) => item.name.startsWith("helix:")).length, 9);
-    assert.equal(skills.filter((item: any) => item.id.startsWith("helix-")).length, 8);
+    assert.equal(skills.filter((item: any) => item.id.startsWith("helix-")).length, 9);
     assert(agents.some((item: any) => item.id === "helix-worker"));
     const folder = path.join(native.directory, "docs/harness/linters");
     fs.mkdirSync(folder, { recursive: true });

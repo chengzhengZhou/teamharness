@@ -57,7 +57,7 @@ Suppose a refund feature establishes a state transition rule and a cross-service
 
 Knowledge accumulates as **reviewable repository documents**. You control what becomes shared project knowledge.
 
-Facts shared across repositories, such as system responsibilities and cross-system flows, can live in a separate Git knowledge repository registered as a [global knowledge source](docs/user-guide.md#global-knowledge-source). Propose loads it read-only at a pinned version and never pushes changes.
+Facts shared across repositories, such as system responsibilities and cross-system flows, can live in a separate Git knowledge repository registered as a [global knowledge source](docs/user-guide.md#global-knowledge-source). Propose and Apply read it at a pinned version; Archive can turn new findings into a local write-back branch that you review, commit and push yourself.
 
 **Start with the plugin alone.** It works independently of the platform. The [task-filter example](examples/README.md) includes a starter project, a requirement and an independent acceptance check.
 

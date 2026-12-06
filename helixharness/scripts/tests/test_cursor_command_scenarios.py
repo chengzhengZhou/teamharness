@@ -131,7 +131,7 @@ class CursorCommandScenariosTest(unittest.TestCase):
             self.assertTrue(path.is_relative_to(self.plugin))
             self.assertTrue(path.is_file())
         canonical_methods = {path.parent.name for path in (self.plugin / "skills").glob("*/SKILL.md")}
-        self.assertEqual(len(canonical_methods), 8)
+        self.assertEqual(len(canonical_methods), 9)
         for name in sorted(COMMANDS | canonical_methods):
             with self.subTest(entry=name):
                 receipt = self.entry(name)

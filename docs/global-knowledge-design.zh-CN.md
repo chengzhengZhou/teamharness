@@ -2,7 +2,7 @@
 
 [English](global-knowledge-design.md)
 
-> 状态：**P0、P1 已实现；P2–P4 尚未实现**。已实现部分的权威契约见 `helixharness/reference/domain-knowledge-protocol.md`；本文中 P2–P4 的内容仍是计划，当前版本的 Apply 与 Archive 不加载全域知识。
+> 状态：**P0–P4 已实现**。权威契约以 `helixharness/reference/domain-knowledge-protocol.md` 为准；本文保留设计背景，子命令参数等细节与协议不一致时以协议为准。
 
 ## 0. 背景与目标
 
@@ -165,11 +165,12 @@ sources:
 | 子命令 | 作用 |
 |---|---|
 | `resolve --repo-root R` | 返回来源状态、锁定提交、`ref` 最新提交、落后提交数 |
-| `index --source S [--commit C]` | 返回 `knowledge/index.md` 解析后的索引行 |
-| `read --source S --path P [--commit C]` | 只读取该提交索引中列出的文件；单次大小上限，超出标记截断 |
-| `pin --source S [--to <ref>]` | 仅在用户要求时更新 `pinned_commit`；属于普通业务文件修改，由用户提交 |
-| `outbox --source S --feature F --suggestions-json J` | 生成回写建议存档与补丁（§10.2） |
-| `writeback --source S --feature F --suggestions-json J --confirmed` | 在本机知识仓库新建分支并写入文件（§10.3） |
+| `index --repo-root R [--commit C]` | 返回 `knowledge/index.md` 解析后的索引行 |
+| `read --repo-root R --path P [--commit C]` | 只读取该提交索引中列出的文件；单次大小上限，超出标记截断 |
+| `pin --repo-root R [--to <ref>]` | 仅在用户要求时更新 `pinned_commit`；属于普通业务文件修改，由用户提交 |
+| `spec-refs --repo-root R --spec S` | 解析 Spec「知识引用」，供 Apply 与 Archive 按记录的提交读取 |
+| `outbox --repo-root R --suggestions -` | 生成回写建议存档与补丁（§10.2）；建议 JSON 经标准输入传入 |
+| `writeback --repo-root R --suggestions - --confirmed` | 在本机知识仓库新建分支并写入文件（§10.3） |
 | `lint --kb-root K` | 知识仓库质量检查（§4.3） |
 
 `resolve` 状态：
@@ -331,7 +332,7 @@ git -C <kb-path> switch <原分支>
 - `reference/domain-knowledge-protocol.md`（协议正文）
 - `templates/knowledge/external-sources.yaml.tpl`、`templates/knowledge/writeback.md.tpl`
 - `templates/domain-kb/`（知识仓库骨架：`KNOWLEDGE.md`、`knowledge/index.md`、条目示例）
-- `skills/domain-knowledge/SKILL.md` 及 Codex、Cursor、Qoder 入口投影与 OpenCode 注册
+- `skills/domain-knowledge/SKILL.md` 及 Codex、Cursor 入口投影；Claude Code、Qoder 与 OpenCode 直接发现根 `skills/`
 
 **修改**
 
@@ -360,8 +361,8 @@ git -C <kb-path> switch <原分支>
 |---|---|---|---|
 | P0 | 知识仓库规范、骨架模板、`lint`；从现有架构文档迁移首批全域知识 | 无 | 已实现（`scaffold`、`lint`）；首批知识迁移由各团队在自己的知识仓库完成 |
 | P1 | 登记文件、本机映射、`resolve` / `index` / `read` / `pin`；加载协议与 Propose 接入；Spec「知识引用」 | 仅登记后生效 | 已实现 |
-| P2 | Apply 按 Spec 引用加载 | 仅登记后生效 | 未实现 |
-| P3 | Archive 回写：`outbox`、`writeback`；`domain-knowledge` 维护 Skill | 不阻断归档 | 未实现 |
-| P4 | Workspace Init / Propose / Archive 集成 | 仅登记后生效 | 未实现 |
+| P2 | Apply 按 Spec 引用加载 | 仅登记后生效 | 已实现 |
+| P3 | Archive 回写：`outbox`、`writeback`；`domain-knowledge` 维护 Skill | 不阻断归档 | 已实现 |
+| P4 | Workspace Init / Propose / Archive 集成 | 仅登记后生效 | 已实现 |
 
 P1 完成即可获得主要价值：Propose 能看到跨系统事实，且读取版本可复现。

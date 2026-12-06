@@ -142,7 +142,7 @@ $ARGUMENTS
 | `--workspace` | 初始化多 git 仓库 workspace | `/helix:init --workspace` |
 | `--repos <paths...>` | workspace 初始化时显式指定 repo 路径 | `/helix:init --workspace --repos ../order-api ../coupon-api ./web-console` |
 | `--refresh` | workspace 已初始化时强制重新扫描并刷新 registry 与服务关系基线（默认已 init 则幂等跳过） | `/helix:init --workspace --refresh` |
-| `--knowledge-source <id>=<remote>[@<ref>]` | 只登记全域知识源（已完成单仓 init 的仓库）；可追加 `--required` | `/helix:init --knowledge-source domain-kb=git@git.example.com:arch/domain-knowledge.git@main` |
+| `--knowledge-source <id>=<remote>[@<ref>]` | 只登记全域知识源（已完成单仓或 Workspace init 的目录）；可追加 `--required` | `/helix:init --knowledge-source domain-kb=git@git.example.com:arch/domain-knowledge.git@main` |
 | `--knowledge-source-pin [<ref-or-commit>]` | 只把已登记全域知识源锁定到指定版本，省略时锁定 `ref` 的本机最新提交 | `/helix:init --knowledge-source-pin` |
 
 ## 入口判断
@@ -166,7 +166,7 @@ $ARGUMENTS
 
 ## 全域知识源登记
 
-本模式只读写 `docs/knowledge/external-sources.yaml`，完整规则见 `reference/domain-knowledge-protocol.md`。它不执行 Git 预检、项目类型检测、扫描、bootstrap、统计 consent、命令指引或 hooks 合并，不写 init state，也不修改其他知识文件。
+本模式只读写 `docs/knowledge/external-sources.yaml`，完整规则见 `reference/domain-knowledge-protocol.md`。单仓仓库与已完成 Workspace 初始化的根目录都可登记；Workspace 根目录登记后，执行 `/helix:init --workspace --refresh` 可按协议第 11 节用全域知识补充服务关系基线。它不执行 Git 预检、项目类型检测、扫描、bootstrap、统计 consent、命令指引或 hooks 合并，不写 init state，也不修改其他知识文件。
 
 1. `--knowledge-source` 与 `--knowledge-source-pin` 互斥，且不得与 `--workspace`、`--knowledge`、`--repos`、`--refresh` 组合；`--required` 只能与 `--knowledge-source` 同用。违反时说明用法并停止，不做部分写入。
 2. 用户在命令中给出的参数就是本次写入授权。登记执行：
@@ -182,7 +182,7 @@ $ARGUMENTS
    ```
 
    用户给出版本时追加 `--to "{ref_or_commit}"`。
-3. 退出 2 时按 `reason` 说明并停止：`knowledge_index_missing` 提示先执行 `/helix:init`；`already_declared` 说明可手工编辑登记文件或使用 `--knowledge-source-pin`；`workspace_unsupported` 说明 Workspace 根目录暂不支持登记；`not_configured`、`commit_missing` 等来源状态原样展示 `hint`。不得手写或修补登记文件来绕过拒绝。
+3. 退出 2 时按 `reason` 说明并停止：`knowledge_index_missing` 提示先执行 `/helix:init`（Workspace 根目录先执行 `/helix:init --workspace`）；`already_declared` 说明可手工编辑登记文件或使用 `--knowledge-source-pin`；`not_configured`、`commit_missing` 等来源状态原样展示 `hint`。不得手写或修补登记文件来绕过拒绝。
 4. 成功后展示登记来源、`remote`、`ref`、锁定提交和 `resolve` 状态。`not_configured` 时提示 `/helix:config --knowledge-source-path {id}=<absolute-path>`；`commit_missing` 时展示 fetch 提示，由用户自行执行。
 5. 提醒用户检查并自行提交 `docs/knowledge/external-sources.yaml`；不自动暂存、提交或推送，也不自动 fetch 知识仓库。
 

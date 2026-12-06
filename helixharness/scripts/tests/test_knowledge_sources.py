@@ -323,11 +323,11 @@ class RegistrationWriteTest(KnowledgeFixture):
         self.assertEqual(caught.exception.code, "knowledge_index_missing")
 
         workspace = self.root / "workspace"
-        workspace.mkdir()
+        (workspace / "docs/knowledge").mkdir(parents=True)
+        (workspace / "docs/knowledge/index.md").write_text("# 知识索引\n", encoding="utf-8")
         (workspace / "helixharness.workspace.yaml").write_text("version: 1\n", encoding="utf-8")
-        with self.assertRaises(ks.KnowledgeError) as caught:
-            ks.declare(workspace, spec, required=False, user_confirmed=True)
-        self.assertEqual(caught.exception.code, "workspace_unsupported")
+        declared = ks.declare(workspace, spec, required=False, user_confirmed=True)
+        self.assertTrue(declared["declared"])
 
         self.register()
         with self.assertRaises(ks.KnowledgeError) as caught:
@@ -379,6 +379,280 @@ class RegistrationWriteTest(KnowledgeFixture):
         with self.assertRaises(ks.KnowledgeError) as caught:
             ks.pin(self.project, None, None, user_confirmed=True)
         self.assertEqual(caught.exception.code, "not_configured")
+
+
+SPEC_WITH_REFS = """# Spec
+
+## Further Notes
+
+<!-- template example:
+### 知识引用
+| 来源@提交 | 条目/文件 | 用途 |
+|---|---|---|
+| domain-kb@{fake} | GK-SYS-999 | ignored |
+-->
+
+### 知识引用
+| 来源@提交 | 条目/文件 | 用途 |
+|---|---|---|
+| domain-kb@{commit} | GK-SYS-001（knowledge/systems/example-service.md） | D-01 |
+| domain-kb@abc1234 | GK-GLO-001 | short commit |
+
+## Other
+| domain-kb@{commit} | outside section | ignored |
+"""
+
+
+class SpecRefsTest(KnowledgeFixture):
+    def test_parses_visible_rows_and_flags_short_commits(self):
+        commit = "b" * 40
+        spec = self.project / "docs/specs/active/demo/spec.md"
+        spec.parent.mkdir(parents=True)
+        spec.write_text(SPEC_WITH_REFS.format(commit=commit, fake="c" * 40), encoding="utf-8")
+        result = ks.spec_refs(self.project, "docs/specs/active/demo/spec.md")
+        self.assertTrue(result["section_found"])
+        self.assertEqual([ref["commit"] for ref in result["refs"]], [commit])
+        self.assertEqual(result["refs"][0]["items"], ["GK-SYS-001"])
+        self.assertEqual(result["refs"][0]["paths"], ["knowledge/systems/example-service.md"])
+        self.assertEqual(result["invalid"][0]["reason"], "commit_not_full")
+        self.assertTrue(result["consistent"])
+        self.assertEqual(result["registration"], "not_declared")
+
+    def test_spec_without_section_and_unsafe_spec_path(self):
+        spec = self.project / "spec.md"
+        spec.write_text("# Spec\n", encoding="utf-8")
+        result = ks.spec_refs(self.project, "spec.md")
+        self.assertFalse(result["section_found"])
+        self.assertEqual(result["refs"], [])
+        for path, code in (("../spec.md", "unsafe_path"), ("missing.md", "spec_missing")):
+            with self.subTest(path), self.assertRaises(ks.KnowledgeError) as caught:
+                ks.spec_refs(self.project, path)
+            self.assertEqual(caught.exception.code, code)
+
+    def test_recorded_commit_is_readable_after_unfetched_pin(self):
+        kb = self.make_kb()
+        self.map_local(kb)
+        recorded = self.head(kb)
+        self.register(manifest_text(pinned=MISSING_COMMIT))
+        self.assertEqual(ks.resolve(self.project)["status"], "commit_missing")
+        with self.assertRaises(ks.KnowledgeError):
+            ks.read(self.project, None, "knowledge/glossary.md", None)
+        result = ks.read(self.project, None, "knowledge/glossary.md", recorded)
+        self.assertEqual(result["commit"], recorded)
+        self.assertEqual(result["commit_source"], "explicit")
+
+
+class WritebackFixture(KnowledgeFixture):
+    def setUp(self):
+        super().setUp()
+        self.kb = self.make_kb()
+        self.map_local(self.kb)
+        self.base = self.head(self.kb)
+        self.register(manifest_text(pinned=self.base))
+        self.original = (self.kb / "knowledge/systems/example-service.md").read_text(encoding="utf-8")
+
+    def suggestion(self, **overrides) -> dict:
+        updated = self.original.replace("不负责下游视图的生成。", "不负责下游视图的生成。\n退款状态同样由本系统维护。")
+        raw = {
+            "base_commit": self.base,
+            "origin_repo": "order-service",
+            "origin_feature": "refund-flow",
+            "changes": [{
+                "path": "knowledge/systems/example-service.md", "op": "update",
+                "items": [{"id": "GK-SYS-001", "change": "corrected", "confidence": "high",
+                           "evidence": ["order-service@5d7a1c2:src/refund/Policy.java", "verify-report AC-03"]}],
+                "content": updated,
+            }],
+            "changelog_entry": "## 2026-12-06 refund-flow\n- GK-SYS-001 corrected",
+        }
+        raw.update(overrides)
+        return ks.validate_suggestions(raw)
+
+
+class SuggestionValidationTest(WritebackFixture):
+    def test_rejects_malformed_suggestions(self):
+        base = {"base_commit": "a" * 40, "origin_repo": "svc", "origin_feature": "feat",
+                "changes": [{"path": "knowledge/glossary.md", "op": "update", "items": [], "content": "x\n"}],
+                "changelog_entry": "entry"}
+
+        def variant(**changes):
+            value = json.loads(json.dumps(base))
+            for key, replacement in changes.items():
+                if key.startswith("change_"):
+                    value["changes"][0][key[len("change_"):]] = replacement
+                else:
+                    value[key] = replacement
+            return value
+
+        cases = {
+            "short base": (variant(base_commit="abc"), "suggestion_invalid"),
+            "bad repo": (variant(origin_repo="a/b"), "suggestion_invalid"),
+            "outside tree": (variant(change_path="KNOWLEDGE.md"), "unsafe_path"),
+            "harness": (variant(change_path="harness/README.md"), "unsafe_path"),
+            "traversal": (variant(change_path="knowledge/../x.md"), "unsafe_path"),
+            "bad op": (variant(change_op="delete"), "suggestion_invalid"),
+            "bad item": (variant(change_items=[{"id": "X-1", "change": "added", "confidence": "high"}]),
+                         "suggestion_invalid"),
+            "local path": (variant(change_content="see /Users/example/kb\n"), "suggestion_invalid"),
+            "credential": (variant(changelog_entry="https://u:p@git.example.invalid/kb"), "suggestion_invalid"),
+            "unknown key": ({**base, "token": "x"}, "suggestion_invalid"),
+            "empty changes": (variant(changes=[]), "suggestion_invalid"),
+        }
+        for label, (raw, code) in cases.items():
+            with self.subTest(label), self.assertRaises(ks.KnowledgeError) as caught:
+                ks.validate_suggestions(raw)
+            self.assertEqual(caught.exception.code, code)
+
+    def test_op_must_match_base_tree(self):
+        add_existing = self.suggestion()
+        add_existing["changes"][0]["op"] = "add"
+        update_missing = self.suggestion()
+        update_missing["changes"][0]["path"] = "knowledge/systems/new-service.md"
+        for suggestion in (add_existing, update_missing):
+            with self.assertRaises(ks.KnowledgeError) as caught:
+                ks.outbox(self.project, suggestion, date="2026-12-06")
+            self.assertEqual(caught.exception.code, "suggestion_invalid")
+
+
+class OutboxTest(WritebackFixture):
+    def test_outbox_patch_applies_cleanly_at_base(self):
+        result = ks.outbox(self.project, self.suggestion(), date="2026-12-06")
+        target = Path(result["outbox"])
+        self.assertEqual(target, self.home / "knowledge/outbox/domain-kb/order-service-refund-flow-20261206")
+        self.assertEqual(result["files"], ["knowledge/systems/example-service.md", "changelog.md"])
+        report = (target / "writeback.md").read_text(encoding="utf-8")
+        self.assertIn("GK-SYS-001 | corrected | high", report)
+        self.assertNotIn("{", report.split("## 处理方式")[0].replace("{source}", ""))
+        self.assertEqual(git(self.kb, "status", "--porcelain"), "")
+        check = subprocess.run(["git", "-C", str(self.kb), "apply", "--check", str(target / "writeback.patch")],
+                               capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+        git(self.kb, "apply", str(target / "writeback.patch"))
+        self.assertIn("退款状态", (self.kb / "knowledge/systems/example-service.md").read_text(encoding="utf-8"))
+        self.assertIn("refund-flow", (self.kb / "changelog.md").read_text(encoding="utf-8"))
+
+    def test_outbox_is_idempotent_and_versions_new_content(self):
+        first = ks.outbox(self.project, self.suggestion(), date="2026-12-06")
+        again = ks.outbox(self.project, self.suggestion(), date="2026-12-06")
+        self.assertTrue(again["unchanged"])
+        self.assertEqual(first["outbox"], again["outbox"])
+        other = ks.outbox(self.project, self.suggestion(changelog_entry="different"), date="2026-12-06")
+        self.assertTrue(other["outbox"].endswith("-2"))
+
+    def test_new_file_patch(self):
+        suggestion = self.suggestion()
+        suggestion["changes"].append({"path": "knowledge/flows/refund.md", "op": "add", "items": [],
+                                      "content": "# 退款流程\n"})
+        result = ks.outbox(self.project, suggestion, date="2026-12-06")
+        patch = (Path(result["outbox"]) / "writeback.patch").read_text(encoding="utf-8")
+        self.assertIn("new file mode 100644", patch)
+        git(self.kb, "apply", "--check", str(Path(result["outbox"]) / "writeback.patch"))
+
+    def test_cli_reads_suggestions_file(self):
+        path = self.root / "suggestions.json"
+        raw = self.suggestion()
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = ks.main(["outbox", "--repo-root", str(self.project), "--suggestions", str(path),
+                            "--date", "2026-12-06"])
+        self.assertEqual(code, 0, stdout.getvalue())
+        self.assertIn("outbox", json.loads(stdout.getvalue()))
+
+
+class WritebackTest(WritebackFixture):
+    BRANCH = "helix/writeback/order-service/refund-flow-20261206"
+
+    def run_writeback(self, **kwargs):
+        return ks.writeback(self.project, kwargs.pop("suggestion", None) or self.suggestion(),
+                            confirmed=kwargs.pop("confirmed", True), date="2026-12-06")
+
+    def test_creates_branch_and_writes_without_committing(self):
+        commits_before = git(self.kb, "rev-list", "--all", "--count")
+        result = self.run_writeback()
+        self.assertEqual(result["branch"], self.BRANCH)
+        self.assertEqual(result["original_branch"], "main")
+        self.assertEqual(sorted(result["files"]), ["changelog.md", "knowledge/systems/example-service.md"])
+        self.assertEqual(git(self.kb, "symbolic-ref", "--short", "HEAD"), self.BRANCH)
+        self.assertEqual(git(self.kb, "rev-parse", "HEAD"), self.base)
+        self.assertEqual(git(self.kb, "rev-list", "--all", "--count"), commits_before)
+        self.assertEqual(git(self.kb, "diff", "--cached", "--name-only"), "")
+        self.assertEqual(sorted(git(self.kb, "diff", "--name-only").splitlines()),
+                         ["changelog.md", "knowledge/systems/example-service.md"])
+        self.assertTrue(result["lint"]["ok"], result["lint"])
+        self.assertTrue(Path(result["outbox"]["outbox"]).is_dir())
+        self.assertTrue(any("push -u origin" in command for command in result["next_commands"]))
+
+    def test_repeat_is_idempotent_and_conflict_is_rejected(self):
+        self.run_writeback()
+        again = self.run_writeback()
+        self.assertTrue(again["unchanged"])
+        with self.assertRaises(ks.KnowledgeError) as caught:
+            self.run_writeback(suggestion=self.suggestion(changelog_entry="other entry"))
+        self.assertEqual(caught.exception.code, "branch_exists")
+        self.assertIn("outbox", caught.exception.details)
+
+    def test_requires_confirmation(self):
+        with self.assertRaises(ks.KnowledgeError) as caught:
+            self.run_writeback(confirmed=False)
+        self.assertEqual(caught.exception.code, "confirmation_required")
+        self.assertFalse((self.home / "knowledge/outbox").exists())
+
+    def test_dirty_worktree_and_untracked_files_are_rejected(self):
+        (self.kb / "notes.txt").write_text("local\n", encoding="utf-8")
+        with self.assertRaises(ks.KnowledgeError) as caught:
+            self.run_writeback()
+        self.assertEqual(caught.exception.code, "worktree_dirty")
+        self.assertEqual(git(self.kb, "symbolic-ref", "--short", "HEAD"), "main")
+        self.assertIn("outbox", caught.exception.details)
+
+    def test_operation_in_progress_is_rejected(self):
+        git_dir = Path(git(self.kb, "rev-parse", "--absolute-git-dir"))
+        (git_dir / "MERGE_HEAD").write_text(self.base + "\n", encoding="utf-8")
+        with self.assertRaises(ks.KnowledgeError) as caught:
+            self.run_writeback()
+        self.assertEqual(caught.exception.code, "operation_in_progress")
+
+    def test_unpinned_source_falls_back_to_outbox(self):
+        self.register()
+        with self.assertRaises(ks.KnowledgeError) as caught:
+            self.run_writeback()
+        self.assertEqual(caught.exception.code, "source_not_ready")
+        self.assertTrue(Path(caught.exception.details["outbox"]["outbox"]).is_dir())
+        self.assertEqual(git(self.kb, "symbolic-ref", "--short", "HEAD"), "main")
+
+    def test_symlinked_target_is_rejected(self):
+        os.symlink("../glossary.md", self.kb / "knowledge/flows/link.md")
+        git(self.kb, "add", "-A")
+        git(self.kb, "commit", "-qm", "symlink")
+        self.base = self.head(self.kb)
+        self.register(manifest_text(pinned=self.base))
+        suggestion = self.suggestion()
+        suggestion["changes"] = [{"path": "knowledge/flows/link.md", "op": "update", "items": [], "content": "x\n"}]
+        with self.assertRaises(ks.KnowledgeError) as caught:
+            self.run_writeback(suggestion=suggestion)
+        self.assertEqual(caught.exception.code, "unsafe_path")
+
+    def test_knowledge_repository_inside_business_repo_is_rejected(self):
+        nested = self.project / "vendor-kb"
+        ks.scaffold(nested)
+        git(nested, "init", "-q", "-b", "main")
+        git(nested, "remote", "add", "origin", REMOTE)
+        git(nested, "add", "-A")
+        git(nested, "commit", "-q", "-m", "seed")
+        self.map_local(nested)
+        self.register(manifest_text(pinned=self.head(nested)))
+        suggestion = self.suggestion(base_commit=self.head(nested))
+        with self.assertRaises(ks.KnowledgeError) as caught:
+            ks.outbox(self.project, suggestion, date="2026-12-06")
+        self.assertEqual(caught.exception.code, "kb_inside_repo")
+
+    def test_detached_head_reports_original_commit(self):
+        git(self.kb, "switch", "-q", "--detach", self.base)
+        result = self.run_writeback()
+        self.assertTrue(result["original_detached"])
+        self.assertEqual(result["original_branch"], self.base)
+        self.assertTrue(any("--detach" in command for command in result["next_commands"]))
 
 
 class LintTest(unittest.TestCase):

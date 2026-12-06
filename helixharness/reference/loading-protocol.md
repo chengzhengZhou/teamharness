@@ -10,8 +10,8 @@
 
 1. 读取 `docs/harness/index.md` 和 `docs/knowledge/index.md`（Archive 仅 knowledge）；每个目录树只有一个导航根索引。
 2. 依据“文件/目录、定位、加载时机”三列表头逐行评估，只读取命中的叶子及本阶段必读项。索引缺失或格式不符时明确说明，依据代码事实调查；不猜旧格式字段，也不自动修改索引。
-3. 仅 Propose：存在 `docs/knowledge/external-sources.yaml` 时，按第 7 节加载全域知识源。
-4. 首次及变更重读后声明 `已加载：<实际项目入口路径及状态；索引、叶子>`，Propose 加载全域知识时追加 `外部：<来源>@<提交>（<索引与叶子>）` 或不可用原因；未变化时声明沿用的具体范围。
+3. 存在 `docs/knowledge/external-sources.yaml`，或 Apply / Archive 的 Spec 含「知识引用」时，按第 7 节加载全域知识源。
+4. 首次及变更重读后声明 `已加载：<实际项目入口路径及状态；索引、叶子>`，加载全域知识时追加 `外部：<来源>@<提交>（<索引与叶子>）` 或不可用原因；未变化时声明沿用的具体范围。
 
 ## 2. 评估依据
 
@@ -68,7 +68,15 @@
 
 完整规则见 `reference/domain-knowledge-protocol.md`，本节只规定加载时机：
 
-1. 仅 Propose 加载。读取仓库内索引后执行 `knowledge_sources.py resolve --repo-root "{repo_root}"`；`not_declared` 时跳过本节且不提及全域知识。
-2. `usable=true` 时用 `index` 取得有效提交上的 `knowledge/index.md`，按第 1 节相同的三列规则选择叶子，只通过 `read` 读取；不得凭路径猜测读取，也不得直接读取本机知识仓库工作区。
-3. 不可用时声明原因并降级为只按仓库内事实继续；仅 `blocking=true` 时由 Propose 阻断。
-4. Apply 与 Archive 当前不加载全域知识：Apply 以 Spec（含「知识引用」）为唯一依据，Archive 的知识候选只针对仓库内 `docs/knowledge/`。
+1. 各阶段的加载范围：
+
+   | 阶段 | 入口 | 范围 |
+   | --- | --- | --- |
+   | propose | `resolve` | 按需求涉及的系统和领域，通过有效提交上的 `index` 选择叶子 |
+   | apply | `spec-refs` | 只加载 Spec「知识引用」列出的条目，读取 Spec 记录的提交，不读取登记文件当前锁定版本 |
+   | archive | `spec-refs` + `resolve` | 被引用条目及与实现相关的条目，仅用于比对并生成回写建议 |
+
+   入口返回 `not_declared` 且 Spec 无引用时跳过本节，不提及全域知识。
+2. 叶子只能来自 `index` 返回的行，只通过 `read` 读取（Apply、Archive 按记录的提交传 `--commit`）；不得凭路径猜测读取，也不得直接读取本机知识仓库工作区。
+3. 不可用时声明原因并降级为只按仓库内事实或 Spec 继续；仅 Propose 在 `blocking=true` 时阻断，Apply 与 Archive 永不因全域知识阻断。
+4. Archive 的仓库内知识候选仍只针对 `docs/knowledge/`；全域知识回写建议按 `reference/domain-knowledge-protocol.md` 第 10 节在业务仓库之外处理。

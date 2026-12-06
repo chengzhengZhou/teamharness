@@ -39,7 +39,11 @@ Workspace 根不维护独立 HelixHarness Ledger；各 repo 的统计由各自�
 
 每个子仓 move 后立即用 completed preflight 校验。中断重跑时，已 completed 的 repo 只校验并跳过；未完成 repo 从自身 Archive 状态继续。失败不回滚已经完成的 repo，也不提前移动 Workspace 根 Spec。
 
-## 3. 最后归档 Workspace 概要设计
+## 3. 全域知识回写建议
+
+所有子仓均已 completed、没有待回答的交付选择后，若 Workspace 根存在 `docs/knowledge/external-sources.yaml` 或根 Spec 含「知识引用」，Coordinator 按 `reference/domain-knowledge-protocol.md` 第 10、11 节执行一次回写建议：汇总各子仓 Single Archive 回复中的候选摘要，按条目编号去重，同一条目建议互相矛盾时标为 `disputed`；`origin_repo` 使用 `workspace-<Workspace 根目录名>`，读取与回写均以 `--repo-root "{workspace_root}"` 执行。通过 Host Kit 取得用户选择后，最多生成一个回写分支 `helix/writeback/workspace-<name>/<feature>-<yyyymmdd>` 或一份 outbox。Workspace 根没有 Ledger，本步骤不记录 trace；失败或跳过只如实报告，不阻断根 Spec 归档。未登记且无引用时跳过且不提及。
+
+## 4. 最后归档 Workspace 概要设计
 
 只有所有子仓都已 completed，且本轮派发的 job 均返回已验证终态、没有待回答的最终交付选择时，才把 Workspace Spec 状态更新为 `completed`，再次运行不带 `--review-choice` 的 `workspace-archive-preflight`，要求 `ready=true` 并确认 finalizing 状态，然后原子移动：
 

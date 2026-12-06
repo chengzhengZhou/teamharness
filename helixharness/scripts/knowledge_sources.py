@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import difflib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -59,9 +61,10 @@ USABLE = ("ready", "unpinned")
 class KnowledgeError(ValueError):
     """A request cannot be served safely; ``code`` is a stable reason."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None):
         super().__init__(message)
         self.code = code
+        self.details = details or {}
 
 
 # ---------------------------------------------------------------- paths
@@ -467,7 +470,10 @@ def resolve(repo: Path) -> dict[str, Any]:
             "blocking": bool(primary["required"] and not usable), "sources": resolved}
 
 
-def _usable_source(repo: Path, source_id: str | None) -> dict[str, Any]:
+LOCATED = (*USABLE, "commit_missing", "index_missing")
+
+
+def _registered_source(repo: Path, source_id: str | None) -> dict[str, Any]:
     result = resolve(repo)
     if result["status"] == "not_declared":
         raise KnowledgeError("not_declared", "no global knowledge source is registered")
@@ -476,7 +482,18 @@ def _usable_source(repo: Path, source_id: str | None) -> dict[str, Any]:
     source = result["sources"][0]
     if source_id is not None and source_id != source["id"]:
         raise KnowledgeError("source_unknown", f"source {source_id} is not registered")
-    if source["status"] not in USABLE:
+    return source
+
+
+def _usable_source(repo: Path, source_id: str | None, explicit_commit: str | None = None) -> dict[str, Any]:
+    """A source whose local checkout can serve reads.
+
+    An explicit commit (recorded in a Spec) only needs a configured, identity-matching
+    checkout: a later pin that has not been fetched must not hide the recorded version.
+    """
+    source = _registered_source(repo, source_id)
+    allowed = LOCATED if explicit_commit is not None else USABLE
+    if source["status"] not in allowed:
         raise KnowledgeError(source["status"], f"source {source['id']} is {source['status']}")
     return source
 
@@ -564,7 +581,7 @@ def _read_blob(path: Path, commit: str, relative: str, max_bytes: int) -> tuple[
 
 
 def index(repo: Path, source_id: str | None, commit: str | None) -> dict[str, Any]:
-    source = _usable_source(repo, source_id)
+    source = _usable_source(repo, source_id, commit)
     path, commit, commit_source = _commit_for(source, commit)
     text, _, _ = _read_blob(path, commit, KB_INDEX, DEFAULT_MAX_BYTES)
     systems = source["scope"].get("systems")
@@ -589,7 +606,7 @@ def read(repo: Path, source_id: str | None, relative: str, commit: str | None,
                       for row in listing["rows"])
         if not covered:
             raise KnowledgeError("not_indexed", f"{target} is not listed by {KB_INDEX} (or is outside scope)")
-    source = _usable_source(repo, source_id)
+    source = _usable_source(repo, source_id, commit)
     path, commit, commit_source = _commit_for(source, commit)
     content, size, truncated = _read_blob(path, commit, target, max_bytes)
     return {"source": source["id"], "commit": commit, "commit_source": commit_source, "path": target,
@@ -622,8 +639,6 @@ def parse_source_spec(spec: str) -> tuple[str, str, str]:
 def declare(repo: Path, spec: str, *, required: bool, user_confirmed: bool) -> dict[str, Any]:
     if not user_confirmed:
         raise KnowledgeError("confirmation_required", "registration requires an explicit user request")
-    if (repo / "helixharness.workspace.yaml").exists():
-        raise KnowledgeError("workspace_unsupported", "Workspace roots cannot register a knowledge source in this version")
     source_id, remote, ref = parse_source_spec(spec)
     if not valid_remote(remote):
         raise KnowledgeError("source_spec_invalid", "remote must be a shared URL without credentials")
@@ -688,6 +703,405 @@ def pin(repo: Path, source_id: str | None, to: str | None, *, user_confirmed: bo
     atomic_write_text(target, text)
     return {"updated": previous != commit, "source": resolved["id"], "previous": previous, "pinned_commit": commit,
             "manifest": str(MANIFEST)}
+
+
+# ---------------------------------------------------------------- Spec references
+
+
+REFS_HEADING = re.compile(r"^#{2,4}\s+(?:知识引用|Knowledge references)\s*$", re.I)
+REF_CELL = re.compile(r"`?([a-z0-9][a-z0-9._-]{0,63})@([0-9a-f]{7,64})`?")
+KB_PATH = re.compile(r"knowledge/[A-Za-z0-9._/-]+")
+
+
+def parse_spec_refs(text: str) -> dict[str, Any]:
+    """Rows of the Spec ``### 知识引用`` table outside HTML comments and fences."""
+    visible = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    refs: list[dict[str, Any]] = []
+    invalid: list[dict[str, Any]] = []
+    in_section = found = False
+    for lineno, line in _outside_fences(visible):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            in_section = bool(REFS_HEADING.match(stripped))
+            found = found or in_section
+            continue
+        if not in_section or not stripped.startswith("|"):
+            continue
+        cells = _cells(stripped)
+        if len(cells) < 2 or all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells) or cells[0] in {"来源@提交", "Source@commit"}:
+            continue
+        match = REF_CELL.fullmatch(cells[0])
+        if not match:
+            invalid.append({"line": lineno, "reason": "source_commit_invalid", "cell": cells[0][:80]})
+            continue
+        source, commit = match.groups()
+        if not COMMIT.fullmatch(commit):
+            invalid.append({"line": lineno, "reason": "commit_not_full", "source": source})
+            continue
+        paths = sorted({path.rstrip(".,;:)") for path in KB_PATH.findall(cells[1])})
+        refs.append({"line": lineno, "source": source, "commit": commit,
+                     "items": sorted(set(ITEM_ID.findall(cells[1]))), "paths": paths,
+                     "purpose": cells[2] if len(cells) > 2 else ""})
+    return {"section_found": found, "refs": refs, "invalid": invalid}
+
+
+def spec_refs(repo: Path, spec_file: str) -> dict[str, Any]:
+    relative = _safe_relative(spec_file, "spec file")
+    path = _no_symlinks(repo, relative)
+    if not path.is_file():
+        raise KnowledgeError("spec_missing", f"{relative} does not exist")
+    parsed = parse_spec_refs(path.read_text(encoding="utf-8"))
+    result: dict[str, Any] = {"spec": relative.as_posix(), **parsed, "registration": resolve(repo)["status"]}
+    sources = {ref["source"] for ref in parsed["refs"]}
+    commits = {ref["commit"] for ref in parsed["refs"]}
+    result["sources"] = sorted(sources)
+    result["commits"] = sorted(commits)
+    result["consistent"] = len(sources) <= 1 and len(commits) <= 1
+    return result
+
+
+# ---------------------------------------------------------------- write-back
+
+
+SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+ITEM_CHANGES = ("added", "corrected", "reinforced", "candidate-deprecated", "disputed")
+CHANGE_OPS = ("add", "update")
+CHANGELOG = "changelog.md"
+MAX_SUGGESTION_BYTES = 1_000_000
+IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply")
+
+
+def _clean_text(value: Any, label: str, *, required: bool = True, limit: int = DEFAULT_MAX_BYTES) -> str:
+    if not isinstance(value, str) or (required and not value.strip()):
+        raise KnowledgeError("suggestion_invalid", f"{label} must be a non-empty string")
+    if len(value.encode("utf-8")) > limit:
+        raise KnowledgeError("suggestion_invalid", f"{label} exceeds {limit} bytes")
+    if LOCAL_PATH.search(value) or CREDENTIAL_URL.search(value):
+        raise KnowledgeError("suggestion_invalid", f"{label} must not contain local paths or credentials")
+    return value
+
+
+def validate_suggestions(raw: Any) -> dict[str, Any]:
+    """Normalize the Agent's write-back proposal; every file carries its full new content."""
+    if not isinstance(raw, dict):
+        raise KnowledgeError("suggestion_invalid", "suggestions must be a JSON object")
+    unknown = set(raw) - {"source", "base_commit", "origin_repo", "origin_feature", "changes", "changelog_entry"}
+    if unknown:
+        raise KnowledgeError("suggestion_invalid", f"unknown suggestion keys: {', '.join(sorted(unknown))}")
+    base = raw.get("base_commit")
+    if not isinstance(base, str) or not COMMIT.fullmatch(base):
+        raise KnowledgeError("suggestion_invalid", "base_commit must be a full commit id")
+    origin_repo, feature = raw.get("origin_repo"), raw.get("origin_feature")
+    for label, value in (("origin_repo", origin_repo), ("origin_feature", feature)):
+        if not isinstance(value, str) or not SLUG.fullmatch(value):
+            raise KnowledgeError("suggestion_invalid", f"{label} must be a simple identifier")
+    source = raw.get("source")
+    if source is not None and (not isinstance(source, str) or not SOURCE_ID.fullmatch(source)):
+        raise KnowledgeError("suggestion_invalid", "source id is invalid")
+    changes = raw.get("changes")
+    if not isinstance(changes, list) or not changes:
+        raise KnowledgeError("suggestion_invalid", "changes must be a non-empty list")
+    normalized, seen = [], set()
+    for position, change in enumerate(changes, 1):
+        label = f"changes[{position}]"
+        if not isinstance(change, dict) or set(change) - {"path", "op", "items", "content"}:
+            raise KnowledgeError("suggestion_invalid", f"{label} must only contain path, op, items, content")
+        target = _safe_relative(change.get("path", ""), f"{label}.path").as_posix()
+        if not target.startswith(f"{KB_TREE}/"):
+            raise KnowledgeError("unsafe_path", f"{label}.path must be under {KB_TREE}/")
+        if target in seen:
+            raise KnowledgeError("suggestion_invalid", f"{target} appears more than once")
+        seen.add(target)
+        if change.get("op") not in CHANGE_OPS:
+            raise KnowledgeError("suggestion_invalid", f"{label}.op must be add or update")
+        items = change.get("items")
+        if not isinstance(items, list):
+            raise KnowledgeError("suggestion_invalid", f"{label}.items must be a list")
+        normalized_items = []
+        for item in items:
+            if not isinstance(item, dict) or set(item) - {"id", "change", "confidence", "evidence"}:
+                raise KnowledgeError("suggestion_invalid", f"{label}.items entries are malformed")
+            if not isinstance(item.get("id"), str) or not ITEM_ID.fullmatch(item["id"]):
+                raise KnowledgeError("suggestion_invalid", f"{label}.items id must look like GK-XXX-NNN")
+            if item.get("change") not in ITEM_CHANGES:
+                raise KnowledgeError("suggestion_invalid", f"{label}.items change must be one of {', '.join(ITEM_CHANGES)}")
+            if item.get("confidence") not in CONFIDENCES:
+                raise KnowledgeError("suggestion_invalid", f"{label}.items confidence must be high, medium or low")
+            evidence = item.get("evidence", [])
+            if not isinstance(evidence, list) or not all(isinstance(entry, str) for entry in evidence):
+                raise KnowledgeError("suggestion_invalid", f"{label}.items evidence must be a list of strings")
+            evidence = [_clean_text(entry, f"{label}.items evidence", limit=500) for entry in evidence]
+            normalized_items.append({"id": item["id"], "change": item["change"],
+                                     "confidence": item["confidence"], "evidence": evidence})
+        content = _clean_text(change.get("content"), f"{label}.content")
+        normalized.append({"path": target, "op": change["op"], "items": normalized_items, "content": content})
+    entry = _clean_text(raw.get("changelog_entry"), "changelog_entry", limit=20_000)
+    return {"source": source, "base_commit": base, "origin_repo": origin_repo, "origin_feature": feature,
+            "changes": normalized, "changelog_entry": entry}
+
+
+def load_suggestions(path: str) -> dict[str, Any]:
+    try:
+        if path == "-":
+            text = sys.stdin.read(MAX_SUGGESTION_BYTES + 1)
+        else:
+            with open(Path(path).expanduser(), encoding="utf-8") as handle:
+                text = handle.read(MAX_SUGGESTION_BYTES + 1)
+    except OSError as exc:
+        raise KnowledgeError("suggestion_unreadable", "suggestions file cannot be read") from exc
+    if len(text.encode("utf-8")) > MAX_SUGGESTION_BYTES:
+        raise KnowledgeError("suggestion_invalid", "suggestions exceed the size limit")
+    try:
+        return validate_suggestions(json.loads(text))
+    except ValueError as exc:
+        if isinstance(exc, KnowledgeError):
+            raise
+        raise KnowledgeError("suggestion_invalid", "suggestions are not valid JSON") from exc
+
+
+def _base_text(path: Path, commit: str, relative: str) -> str | None:
+    entry = _tree_entry(path, commit, relative)
+    if entry is None:
+        return None
+    mode, kind, obj = entry
+    if kind != "blob" or mode not in {"100644", "100755"}:
+        raise KnowledgeError("unsafe_path", f"{relative} is not a regular file at {commit}")
+    blob = _git(path, "cat-file", "blob", obj, binary=True)
+    if blob.returncode != 0:
+        raise KnowledgeError("read_failed", f"cannot read {relative}")
+    if len(blob.stdout) > MAX_SUGGESTION_BYTES:
+        raise KnowledgeError("suggestion_invalid", f"{relative} is too large to rewrite")
+    try:
+        return blob.stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise KnowledgeError("suggestion_invalid", f"{relative} is not UTF-8 text") from exc
+
+
+def _appended_changelog(base: str | None, entry: str) -> str:
+    text = base or "# 变更记录\n"
+    if not text.endswith("\n"):
+        text += "\n"
+    return f"{text}\n{entry.strip()}\n"
+
+
+def _plan(kb_path: Path, suggestions: dict[str, Any]) -> list[dict[str, Any]]:
+    """Old and new content of every file the proposal touches, at ``base_commit``."""
+    base = suggestions["base_commit"]
+    if not _commit_exists(kb_path, base):
+        raise KnowledgeError("commit_missing", f"base commit {base} is not available locally")
+    if _tree_entry(kb_path, base, KB_INDEX) is None:
+        raise KnowledgeError("index_missing", f"{KB_INDEX} is missing at {base}")
+    planned = []
+    for change in suggestions["changes"]:
+        old = _base_text(kb_path, base, change["path"])
+        if change["op"] == "update" and old is None:
+            raise KnowledgeError("suggestion_invalid", f"{change['path']} does not exist at base; use op add")
+        if change["op"] == "add" and old is not None:
+            raise KnowledgeError("suggestion_invalid", f"{change['path']} already exists at base; use op update")
+        planned.append({"path": change["path"], "old": old, "new": change["content"]})
+    old_log = _base_text(kb_path, base, CHANGELOG)
+    planned.append({"path": CHANGELOG, "old": old_log, "new": _appended_changelog(old_log, suggestions["changelog_entry"])})
+    return planned
+
+
+def _unified(relative: str, old: str | None, new: str) -> str:
+    if old == new:
+        return ""
+    header = [f"diff --git a/{relative} b/{relative}\n"]
+    if old is None:
+        header.append("new file mode 100644\n")
+    before = (old or "").splitlines(keepends=True)
+    after = new.splitlines(keepends=True)
+    lines = list(difflib.unified_diff(before, after, "/dev/null" if old is None else f"a/{relative}",
+                                      f"b/{relative}", n=3))
+    body = []
+    for line in lines:
+        body.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+    return "".join(header + body)
+
+
+def _render_writeback(source_id: str, suggestions: dict[str, Any], files: list[str], date: str) -> str:
+    rows = []
+    for change in suggestions["changes"]:
+        for item in change["items"] or [{"id": "—", "change": change["op"], "confidence": "—", "evidence": []}]:
+            evidence = "；".join(item["evidence"]) or "—"
+            rows.append(f"| {item['id']} | {item['change']} | {item['confidence']} | {change['path']} | {evidence} |")
+    text = (PLUGIN_ROOT / "templates" / "knowledge" / "writeback.md.tpl").read_text(encoding="utf-8")
+    values = {"source": source_id, "base_commit": suggestions["base_commit"], "origin_repo": suggestions["origin_repo"],
+              "origin_feature": suggestions["origin_feature"], "date": date, "rows": "\n".join(rows),
+              "files": "\n".join(f"- `{path}`" for path in files),
+              "changelog_entry": suggestions["changelog_entry"].strip()}
+    for key, value in values.items():
+        text = text.replace("{" + key + "}", value)
+    return text
+
+
+def _today(date: str | None) -> _dt.date:
+    if date is None:
+        return _dt.date.today()
+    try:
+        return _dt.date.fromisoformat(date)
+    except ValueError as exc:
+        raise KnowledgeError("argument_invalid", "date must be YYYY-MM-DD") from exc
+
+
+def _writeback_source(repo: Path, suggestions: dict[str, Any]) -> tuple[dict[str, Any], Path]:
+    source = _usable_source(repo, suggestions["source"], suggestions["base_commit"])
+    return source, Path(source["local_path"])
+
+
+def _inside(child: Path, parent: Path) -> bool:
+    child, parent = child.resolve(), parent.resolve()
+    return child == parent or parent in child.parents
+
+
+def outbox(repo: Path, suggestions: dict[str, Any], *, date: str | None = None) -> dict[str, Any]:
+    """Archive the proposal and a patch against ``base_commit`` outside every repository."""
+    source, kb_path = _writeback_source(repo, suggestions)
+    if _inside(kb_path, repo) or _inside(repo, kb_path):
+        raise KnowledgeError("kb_inside_repo", "the knowledge repository must not overlap the business repository")
+    if _inside(knowledge_home(), repo) or _inside(knowledge_home(), kb_path):
+        raise KnowledgeError("outbox_invalid", "the outbox must live outside the business and knowledge repositories")
+    planned = _plan(kb_path, suggestions)
+    day = _today(date)
+    patch = "".join(_unified(entry["path"], entry["old"], entry["new"]) for entry in planned)
+    files = [entry["path"] for entry in planned if entry["old"] != entry["new"]]
+    stamp = day.strftime("%Y%m%d")
+    name = f"{suggestions['origin_repo']}-{suggestions['origin_feature']}-{stamp}"
+    root = knowledge_home() / "outbox" / source["id"]
+    for current in (knowledge_home(), root.parent, root):
+        if current.is_symlink():
+            raise KnowledgeError("outbox_invalid", "outbox path must not traverse a symlink")
+    normalized = json.dumps({**suggestions, "source": source["id"]}, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    report = _render_writeback(source["id"], suggestions, files, day.isoformat())
+    for attempt in range(1, 100):
+        target = root / (name if attempt == 1 else f"{name}-{attempt}")
+        if target.is_symlink():
+            raise KnowledgeError("outbox_invalid", "outbox entry must not be a symlink")
+        if target.exists():
+            existing = target / "suggestions.json"
+            if existing.is_file() and not existing.is_symlink() and existing.read_text(encoding="utf-8") == normalized:
+                return {"outbox": str(target), "unchanged": True, "files": files, "base_commit": suggestions["base_commit"],
+                        "source": source["id"]}
+            continue
+        target.mkdir(parents=True)
+        atomic_write_text(target / "suggestions.json", normalized)
+        atomic_write_text(target / "writeback.patch", patch)
+        atomic_write_text(target / "writeback.md", report)
+        return {"outbox": str(target), "unchanged": False, "files": files, "base_commit": suggestions["base_commit"],
+                "source": source["id"], "apply_hint": f'git -C "{kb_path}" apply --check "{target / "writeback.patch"}"'}
+    raise KnowledgeError("outbox_invalid", "too many outbox entries for the same feature and day")
+
+
+def _branch_name(suggestions: dict[str, Any], day: _dt.date) -> str:
+    branch = f"helix/writeback/{suggestions['origin_repo']}/{suggestions['origin_feature']}-{day.strftime('%Y%m%d')}"
+    if _git(Path("."), "check-ref-format", "--branch", branch).returncode != 0:
+        raise KnowledgeError("branch_invalid", f"{branch} is not a valid branch name")
+    return branch
+
+
+def _changed_paths(kb_path: Path) -> list[str] | None:
+    result = _git(kb_path, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if result.returncode != 0:
+        return None
+    entries = [entry for entry in result.stdout.split("\0") if entry]
+    return sorted(entry[3:] for entry in entries)
+
+
+def _operation_in_progress(kb_path: Path) -> str | None:
+    for marker in IN_PROGRESS:
+        relative = _git_value(kb_path, "rev-parse", "--git-path", marker)
+        if relative and (kb_path / relative).exists():
+            return marker
+    return None
+
+
+def _write_plan(kb_path: Path, planned: list[dict[str, Any]]) -> list[str]:
+    written = []
+    for entry in planned:
+        if entry["old"] == entry["new"]:
+            continue
+        relative = _safe_relative(entry["path"], "write-back path")
+        if not (entry["path"] == CHANGELOG or entry["path"].startswith(f"{KB_TREE}/")):
+            raise KnowledgeError("unsafe_path", f"{entry['path']} is outside the write-back scope")
+        target = _no_symlinks(kb_path, relative)
+        if os.path.lexists(target) and not target.is_file():
+            raise KnowledgeError("unsafe_path", f"{entry['path']} is not a regular file")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _no_symlinks(kb_path, relative)
+        atomic_write_text(target, entry["new"])
+        written.append(entry["path"])
+    return written
+
+
+def writeback(repo: Path, suggestions: dict[str, Any], *, confirmed: bool, date: str | None = None) -> dict[str, Any]:
+    """Create a local branch in the knowledge repository and write the proposal; never stage or commit."""
+    if not confirmed:
+        raise KnowledgeError("confirmation_required", "write-back requires the user's explicit choice (--confirmed)")
+    archived = outbox(repo, suggestions, date=date)
+    fallback = {"outbox": archived}
+    try:
+        source, kb_path = _writeback_source(repo, suggestions)
+        if source["status"] != "ready":
+            raise KnowledgeError("source_not_ready", f"source {source['id']} is {source['status']}; pin it first")
+        day = _today(date)
+        branch = _branch_name(suggestions, day)
+        planned = _plan(kb_path, suggestions)
+        targets = sorted(entry["path"] for entry in planned if entry["old"] != entry["new"])
+        current = _git_value(kb_path, "symbolic-ref", "--quiet", "--short", "HEAD")
+        head = _git_value(kb_path, "rev-parse", "--verify", "HEAD")
+        changed = _changed_paths(kb_path)
+        if changed is None:
+            raise KnowledgeError("unavailable", "cannot read the knowledge repository status")
+        exists = _git(kb_path, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
+        if exists:
+            same = (current == branch and head == suggestions["base_commit"] and changed == targets
+                    and all((kb_path / entry["path"]).is_file()
+                            and (kb_path / entry["path"]).read_text(encoding="utf-8") == entry["new"]
+                            for entry in planned if entry["old"] != entry["new"]))
+            if not same:
+                raise KnowledgeError("branch_exists", f"branch {branch} already exists with different content")
+            return {"branch": branch, "unchanged": True, "base_commit": suggestions["base_commit"], "files": targets,
+                    "outbox": archived, "lint": _lint_summary(kb_path),
+                    "next_commands": _next_commands(kb_path, branch, None, suggestions["origin_feature"])}
+        operation = _operation_in_progress(kb_path)
+        if operation:
+            raise KnowledgeError("operation_in_progress", f"the knowledge repository has an unfinished {operation}")
+        if changed:
+            raise KnowledgeError("worktree_dirty", "the knowledge repository working tree is not clean")
+        original = current or head
+        switched = _git(kb_path, "switch", "--quiet", "-c", branch, suggestions["base_commit"])
+        if switched.returncode != 0:
+            raise KnowledgeError("branch_failed", "git switch failed; nothing was written")
+        try:
+            written = _write_plan(kb_path, planned)
+        except (KnowledgeError, OSError) as exc:
+            code = exc.code if isinstance(exc, KnowledgeError) else "write_denied"
+            raise KnowledgeError(code, f"write-back stopped after switching to {branch}; state preserved",
+                                 {"branch": branch, "original_branch": original, "partial": True}) from exc
+        return {"branch": branch, "unchanged": False, "original_branch": original,
+                "original_detached": current is None, "base_commit": suggestions["base_commit"], "files": written,
+                "outbox": archived, "lint": _lint_summary(kb_path),
+                "next_commands": _next_commands(kb_path, branch, original, suggestions["origin_feature"])}
+    except KnowledgeError as exc:
+        exc.details = {**fallback, **exc.details}
+        raise
+
+
+def _lint_summary(kb_path: Path) -> dict[str, Any]:
+    result = lint(kb_path)
+    return {"ok": result["ok"], "errors": result["errors"][:20], "error_count": len(result["errors"])}
+
+
+def _next_commands(kb_path: Path, branch: str, original: str | None, feature: str) -> list[str]:
+    commands = [f'git -C "{kb_path}" diff',
+                f'git -C "{kb_path}" add {KB_TREE} {CHANGELOG} && '
+                f'git -C "{kb_path}" commit -m "knowledge: {feature} writeback"',
+                f'git -C "{kb_path}" push -u origin {branch}']
+    if original:
+        commands.append(f'git -C "{kb_path}" switch {original}' if not COMMIT.fullmatch(original)
+                        else f'git -C "{kb_path}" switch --detach {original}')
+    return commands
 
 
 # ---------------------------------------------------------------- knowledge repository lint
@@ -932,6 +1346,16 @@ def parser() -> argparse.ArgumentParser:
     lint_parser.add_argument("--today", help="YYYY-MM-DD; defaults to the current date")
     scaffold_parser = commands.add_parser("scaffold")
     scaffold_parser.add_argument("--kb-root", required=True)
+    refs_parser = commands.add_parser("spec-refs")
+    refs_parser.add_argument("--repo-root", required=True)
+    refs_parser.add_argument("--spec", required=True, help="repo-relative Spec path")
+    for name in ("outbox", "writeback"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--repo-root", required=True)
+        sub.add_argument("--suggestions", required=True, help="JSON file, or - for stdin")
+        sub.add_argument("--date", help="YYYY-MM-DD; defaults to the current date")
+        if name == "writeback":
+            sub.add_argument("--confirmed", action="store_true")
     return root
 
 
@@ -955,10 +1379,17 @@ def main(argv: list[str] | None = None) -> int:
             today = _dt.date.fromisoformat(args.today) if args.today else None
             result = lint(Path(args.kb_root), args.stale_days, today)
             code = 0 if result["ok"] else 1
+        elif args.command == "spec-refs":
+            result = spec_refs(_repo_root(args.repo_root), args.spec)
+        elif args.command == "outbox":
+            result = outbox(_repo_root(args.repo_root), load_suggestions(args.suggestions), date=args.date)
+        elif args.command == "writeback":
+            result = writeback(_repo_root(args.repo_root), load_suggestions(args.suggestions),
+                               confirmed=args.confirmed, date=args.date)
         else:
             result = scaffold(Path(args.kb_root))
     except KnowledgeError as exc:
-        result, code = {"error": str(exc), "reason": exc.code}, 2
+        result, code = {"error": str(exc), "reason": exc.code, **exc.details}, 2
     except (OSError, ValueError) as exc:
         result, code = {"error": str(exc), "reason": "unexpected"}, 2
     print(json.dumps(result, ensure_ascii=False))

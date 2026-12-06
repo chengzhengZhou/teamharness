@@ -151,6 +151,22 @@ Workspace RepoJob 沿用父 Coordinator 显式传入的 `metrics_trigger`（根�
 
 任何阶段都禁止自动连接或查询开发、测试、生产数据库。
 
+### 全域知识回写建议
+
+仅当初次 preflight 返回 `archive_state=ready`、仓库内知识交互已结束，且存在 `docs/knowledge/external-sources.yaml` 或 Spec 含「知识引用」时执行；否则跳过且不提及。Spec frontmatter 带 `workspace_repo` 时，不执行本节，只在回复中列出候选摘要（条目、变更类型、证据），由 Workspace Coordinator 汇总。
+
+完整遵循 `reference/domain-knowledge-protocol.md` 第 10 节：先执行
+
+```bash
+{helix_python} "{plugin_root}/scripts/knowledge_sources.py" spec-refs --repo-root "{repo_root}" --spec "docs/specs/active/{feature}/spec.md"
+{helix_python} "{plugin_root}/scripts/knowledge_sources.py" resolve --repo-root "{repo_root}"
+```
+
+确定基准提交并只读加载相关条目，从 spec、tasks、evidence 和当前代码事实整理建议；有候选时通过当前 Host Kit 的 `ask_user` 展示三项选择（新建知识仓库分支并写入、只生成 outbox 补丁、跳过）并等待真实回答。获选后通过标准输入把建议 JSON 传给 `writeback --suggestions - --confirmed` 或 `outbox --suggestions -`，不得把建议文件写入业务仓库或知识仓库。
+
+本节只写本机知识仓库新分支中的 `knowledge/`、`changelog.md` 与本机 outbox，不暂存、不提交、不推送知识仓库，也不修改业务仓库，因此不调用 `authorize-knowledge`，不改变 Review Scope 或 `finalize-preflight` 结果。来源不可用、沙箱拒绝、脚本拒绝或用户跳过都只如实报告并继续第 4 节；按协议执行 `knowledge_writeback` trace，trace 失败只输出 warning。
+
+
 ## 4. 完成归档
 
 ### 统计收口恢复

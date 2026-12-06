@@ -1,0 +1,5 @@
+interface:
+  display_name: "helix:domain-knowledge"
+  short_description: "维护全域知识仓库：合入 Archive 回写建议、检测冲突、推进条目状态并运行 lint。"
+policy:
+  allow_implicit_invocation: false

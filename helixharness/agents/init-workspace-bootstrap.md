@@ -134,6 +134,16 @@ workspace 入口文件必须明确：
 - 不得绕过 workspace spec 直接进入 repo 子目录生成 feature spec
 - repo-local Host Kit 入口文件只在 repo agent 执行本 repo 任务时读取，不作为 workspace propose 的主入口
 
+## 全域知识源（仅已登记时）
+
+Workspace 根存在 `docs/knowledge/external-sources.yaml` 时，在 Phase 2 前执行：
+
+```bash
+<verified-python> <plugin-root>/scripts/knowledge_sources.py resolve --repo-root <workspace-root>
+```
+
+`usable=true` 时按 `reference/domain-knowledge-protocol.md` 第 11 节，只通过 `index` / `read` 读取全域 `knowledge/system-catalog.yaml` 和相关 `systems/`、`flows/`、`data/` 叶子，用于下面三处补充，并在 `service-graph.md`、`integration-boundaries.md` 开头注明“Workspace 视图，跨系统事实正文以全域知识源 `<来源>@<短提交>` 为准”（`service-catalog.yaml` 用 YAML 注释注明）；不可用时在报告中说明原因，按未登记处理。不得写入、提交或 fetch 知识仓库，也不得把本机路径写入任何产物。未登记时跳过本节且不提及全域知识。
+
 ## Phase 2：聚合 service catalog
 
 生成 `docs/knowledge/service-catalog.yaml`。
@@ -164,6 +174,8 @@ services:
 
 无法确认的字段保留 `TODO` 或空值，不得捏造。
 
+全域知识源可用时，为每个服务补充 `system_id`（取自全域 `system-catalog.yaml`，以 repo 标识或服务名能明确对应时才填写，否则留空），并在 `evidence` 中追加 `<来源>@<短提交>:knowledge/system-catalog.yaml`。
+
 ## Phase 3：生成 service graph
 
 生成 `docs/knowledge/service-graph.md`，包含：
@@ -173,6 +185,8 @@ services:
 - MQ topic producer / consumer
 - 数据 ownership
 - 不确定关系
+
+全域知识源可用时：已被全域条目确认的关系注明出处 `<来源>@<短提交>:<条目编号>`；代码证据显示但全域未收录、或与全域条目不一致的关系，写入 `uncertain_edges`，并在 evidence 中同时列出代码证据与全域条目编号。这些差异是 Archive 回写建议的候选来源，init 不生成回写。
 
 不确定关系必须带 evidence、confidence、needs_confirmation：
 

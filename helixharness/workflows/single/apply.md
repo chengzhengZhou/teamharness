@@ -85,6 +85,14 @@ Bug Fix 必须先完成 `begin-repair` 与 `repair-rebind`。`repair-rebind` 只
 
 完整遵循唯一的 `reference/loading-protocol.md`：按协议确认原生项目入口，再读取 `docs/harness/index.md`、`docs/knowledge/index.md` ，根据加载时机读取相关叶子。除了当前 Spec/Task 命中的叶子，还必须读取全部 `apply 阶段始终加载` 项。每个 task 开始前按 Spec 与当前 Task 重新评估触发条件，并遵循协议的时间戳缓存；首次和变更重读后声明 `已加载：<实际入口路径及加载状态，或“项目入口缺失/冲突”及声明路径；索引、叶子>`，未变时声明沿用范围。Harness 是规范性约束；Knowledge 必须由当前代码、配置、测试、DDL 或 migration 核验。
 
+Spec 含「知识引用」时，读取仓库内索引后执行：
+
+```bash
+{helix_python} "{plugin_root}/scripts/knowledge_sources.py" spec-refs --repo-root "{repo_root}" --spec "docs/specs/active/{feature}/spec.md"
+```
+
+`refs` 非空时按 `reference/domain-knowledge-protocol.md` 第 9 节，只用 `read --commit <Spec 记录的提交>` 读取被引用的条目，并在加载声明中追加 `外部：...`。全域知识只帮助理解 Spec，不改变 AC 或 `D-NN`；不可用时声明原因并按 Spec 继续，任何情况下都不因全域知识阻断 Apply。Spec 没有该节时不执行上述命令，也不提及全域知识。
+
 缺少 docs 时如实声明后直接探索代码，不自动调用 Init 或 Status。最终验证和双轴 Review 前直接读取 `docs/hooks/cr-checklist.md`（若存在），它不走 index，并加入 Standards 来源。涉及数据库时禁止自动连接或查询真实数据库。
 
 ## 3. HelixHarness TDD 实现

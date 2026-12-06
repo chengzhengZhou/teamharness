@@ -131,7 +131,8 @@ class ClaudeCommandScenariosTest(unittest.TestCase):
         self.assertEqual({path.stem for path in (self.plugin / "commands").glob("*.md")}, COMMANDS)
         methods = {path.parent.name for path in (self.plugin / "skills").glob("*/SKILL.md")}
         self.assertEqual(methods, {"brainstorming", "code-review", "tdd", "systematic-debugging",
-                                  "git-diff-impact", "d-d2c", "d2c-fidelity-evaluator", "feedback"})
+                                  "git-diff-impact", "d-d2c", "d2c-fidelity-evaluator", "feedback",
+                                  "domain-knowledge"})
         for name in sorted(COMMANDS | methods):
             with self.subTest(entry=name):
                 canonical = f"commands/{name}.md" if name in COMMANDS else f"skills/{name}/SKILL.md"

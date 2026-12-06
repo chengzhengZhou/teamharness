@@ -311,10 +311,12 @@ workspace/
 登记文件 `docs/knowledge/external-sources.yaml` 随仓库提交，只记录共享地址、`ref` 和锁定提交；本机检出路径保存在 `~/.helixharness/knowledge/config.json`，不进入仓库。插件只通过 `git show` 读取锁定提交，不会 fetch、提交或推送；需要更新时由你自行 fetch，再执行 `--knowledge-source-pin`。
 
 - Propose 在读取项目知识后按知识仓库索引加载相关条目；实际用到的条目以 `来源@完整提交号` 写入 Spec 的「知识引用」，Spec 本身仍须足以指导实现。
-- 来源不可用（未配置路径、提交缺失等）时默认只提示、继续执行；登记时带 `--required` 才会阻断。未登记的项目行为不变。
-- 当前版本中 Apply 与 Archive 不加载全域知识，也不回写知识仓库。Workspace 根目录暂不支持登记。
+- Apply 只按 Spec 记录的提交读取被引用的条目，之后执行 `--knowledge-source-pin` 不影响进行中的需求。
+- Archive 可能提出全域知识回写建议，由你选择：在本机知识仓库新建 `helix/writeback/<仓库>/<需求>-<日期>` 分支并写入文件、只在 `~/.helixharness/knowledge/outbox/` 生成补丁，或跳过。插件不暂存、不提交、不推送知识仓库，回写失败也不影响归档。
+- 来源不可用（未配置路径、提交缺失等）时默认只提示、继续执行；登记时带 `--required` 才会阻断 Propose，Apply 与 Archive 从不因此阻断。未登记的项目行为不变。
+- Workspace 根目录同样可以登记：根 Spec 统一记录引用的提交，子仓沿用；`/helix:init --workspace --refresh` 会用全域知识补充服务关系基线；Archive 汇总各仓建议，只生成一个回写分支。
 
-维护知识仓库时，可以用插件脚本生成骨架并做质量检查：
+维护知识仓库时，可以在知识仓库中调用 `domain-knowledge` Skill 合入回写分支或 outbox 补丁，也可以用插件脚本生成骨架并做质量检查：
 
 ```bash
 python3 helixharness/scripts/knowledge_sources.py scaffold --kb-root ./domain-knowledge
@@ -672,7 +674,7 @@ Candidate 生成在普通用户（包括 macOS 本地用户）下默认使用 Co
     └── evolution/      # 能力目录、假设、实验和候选
 ```
 
-`skills/` 包含八项复用方法与辅助能力：
+`skills/` 包含九项复用方法与辅助能力：
 
 | 技能 | 作用 | 使用位置 |
 | --- | --- | --- |
@@ -684,8 +686,9 @@ Candidate 生成在普通用户（包括 macOS 本地用户）下默认使用 Co
 | [`brainstorming`](../helixharness/skills/brainstorming/SKILL.md) | 澄清想法、比较方案并给出推荐方向 | 由用户明确调用，独立使用 |
 | [`systematic-debugging`](../helixharness/skills/systematic-debugging/SKILL.md) | 复现异常、验证假设、定位根因与验证修复 | 由用户明确调用，独立使用 |
 | [`feedback`](../helixharness/skills/feedback/SKILL.md) | 提交 HelixHarness 使用问题 | 独立辅助能力；需启动平台并配置地址 |
+| [`domain-knowledge`](../helixharness/skills/domain-knowledge/SKILL.md) | 把 Archive 回写建议合入全域知识仓库、处理冲突并运行 lint | 在知识仓库中由用户明确调用，独立使用 |
 
-Codex 与 Cursor 安装目录各包含九个公开入口 Skill 和上述八个方法 Skill；Claude Code 直接发现根 `skills/`；OpenCode 从相同根文件注册 `helix-<name>` 方法 Skill；Qoder 在 `.qoder-plugin/plugin.json` 中同时声明两个 skill 根，因此可见上述八个方法 Skill 与九个 `helix:<command>` 入口 Skill。四个生命周期命令继续使用工作流路由；`status`、`config` 与辅助 Skill 不增加研发阶段。正式 Spec/Tasks、执行进度和完成验证仍由对应研发阶段负责。
+Codex 与 Cursor 安装目录各包含九个公开入口 Skill 和上述九个方法 Skill；Claude Code 直接发现根 `skills/`；OpenCode 从相同根文件注册 `helix-<name>` 方法 Skill；Qoder 在 `.qoder-plugin/plugin.json` 中同时声明两个 skill 根，因此可见上述九个方法 Skill 与九个 `helix:<command>` 入口 Skill。四个生命周期命令继续使用工作流路由；`status`、`config` 与辅助 Skill 不增加研发阶段。正式 Spec/Tasks、执行进度和完成验证仍由对应研发阶段负责。
 
 `git-diff-impact` 无需 Init、活跃 feature 或平台服务。示例：“使用 HelixHarness git-diff-impact，分析当前未提交改动，--no-save”；也可明确提供两个提交或分支，以及 `--req` / `--design` 文档。默认保存 Markdown 到 `diff-impact-reports/`，`--out` 可指定位置。它不自动修复代码，也不改变评审结论。
 

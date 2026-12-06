@@ -167,7 +167,7 @@ class CursorFullBundleUpdateTests(unittest.TestCase):
             commands = json.loads((plugin / "hosts/cursor/command-projection.json").read_text())["entrypoints"]
             self.assertEqual(len(commands), 9)
             methods = list((plugin / "skills").glob("*/SKILL.md"))
-            self.assertEqual(len(methods), 8)
+            self.assertEqual(len(methods), 9)
             for method in methods:
                 receipt = run(plugin / "scripts/cursor_skill_projection.py", "--resolve-entry", str(plugin / "hosts/cursor/skills" / ("helix-" + method.parent.name) / "SKILL.md"))
                 self.assertEqual(receipt["entry_kind"], "method")

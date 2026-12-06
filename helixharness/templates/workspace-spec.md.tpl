@@ -125,3 +125,10 @@ sequenceDiagram
 - 已确认决策：{D-01 ...；所有 blocking 决策必须在 status: ready 前关闭}
 - 非阻塞假设：{证据与影响范围；无则写“无”}
 - 非目标：{明确不处理的内容}
+
+<!-- Only when global knowledge items were used (reference/domain-knowledge-protocol.md §8, §11):
+### 知识引用
+| 来源@提交 | 条目/文件 | 用途 |
+|---|---|---|
+| {source-id}@{full-commit} | {GK-XXX-NNN}（{knowledge/path.md}） | {C-NN / D-NN 的依据；相关 Repo} |
+-->

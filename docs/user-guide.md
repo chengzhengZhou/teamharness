@@ -310,10 +310,12 @@ In an application repository that has completed single-repository init, register
 The registration file `docs/knowledge/external-sources.yaml` is committed with the repository and records only the shared remote, `ref` and pinned commit. The local checkout path lives in `~/.helixharness/knowledge/config.json` and never enters the repository. The plugin reads the pinned commit through `git show` only; it never fetches, commits or pushes. To move forward, fetch yourself and run `--knowledge-source-pin` again.
 
 - Propose loads relevant entries through the knowledge repository index after reading project knowledge. Entries it actually relies on are recorded in the Spec's "Knowledge references" as `source@full-commit`; the Spec itself must still be sufficient to guide implementation.
-- When the source is unavailable (no local path, missing commit and so on), the workflow warns and continues by default; it blocks only if the source was registered with `--required`. Unregistered projects behave as before.
-- In the current release, Apply and Archive do not load global knowledge or write back to the knowledge repository. Workspace roots cannot register a source yet.
+- Apply reads only the referenced entries at the commit recorded in the Spec, so a later `--knowledge-source-pin` does not affect features in progress.
+- Archive may propose global knowledge write-back. You choose to create a `helix/writeback/<repo>/<feature>-<date>` branch in the local knowledge repository and write the files, to generate only a patch under `~/.helixharness/knowledge/outbox/`, or to skip. The plugin never stages, commits or pushes the knowledge repository, and a failed write-back never blocks archiving.
+- When the source is unavailable (no local path, missing commit and so on), the workflow warns and continues by default; only a source registered with `--required` blocks Propose, and Apply and Archive never block on it. Unregistered projects behave as before.
+- Workspace roots can register a source too: the root Spec records the referenced commit for every repository, `/helix:init --workspace --refresh` enriches the service relationship baseline, and Archive merges suggestions from all repositories into a single write-back branch.
 
-Knowledge repository maintainers can create a skeleton and run quality checks with the plugin script:
+Knowledge repository maintainers can invoke the `domain-knowledge` Skill inside the knowledge repository to merge a write-back branch or outbox patch, and can create a skeleton and run quality checks with the plugin script:
 
 ```bash
 python3 helixharness/scripts/knowledge_sources.py scaffold --kb-root ./domain-knowledge
@@ -671,7 +673,7 @@ The repository contains two independently installable projects:
     └── evolution/      # Capability catalog, hypotheses, experiments, candidates
 ```
 
-`skills/` contains eight reusable methods and auxiliary capabilities:
+`skills/` contains nine reusable methods and auxiliary capabilities:
 
 | Skill | Purpose | Used by |
 | --- | --- | --- |
@@ -683,8 +685,9 @@ The repository contains two independently installable projects:
 | [`brainstorming`](../helixharness/skills/brainstorming/SKILL.md) | Clarify ideas, compare options, and recommend a direction | Standalone, explicitly invoked by the user |
 | [`systematic-debugging`](../helixharness/skills/systematic-debugging/SKILL.md) | Reproduce failures, test hypotheses, identify causes, and verify fixes | Standalone, explicitly invoked by the user |
 | [`feedback`](../helixharness/skills/feedback/SKILL.md) | Submit HelixHarness usage issues | Standalone; requires a running platform and configured destination |
+| [`domain-knowledge`](../helixharness/skills/domain-knowledge/SKILL.md) | Merge Archive write-back suggestions into a global knowledge repository, resolve conflicts, and run lint | Standalone, explicitly invoked in the knowledge repository |
 
-Codex and Cursor each install these eight method skills alongside the nine public entry skills; Claude Code discovers the root `skills/` directly; OpenCode registers the same root files as `helix-<name>` method skills; Qoder declares both skill roots in `.qoder-plugin/plugin.json`, so it sees these eight method skills plus nine `helix:<command>` entry skills. The four lifecycle commands still use the workflow router; `status` and `config` do not advance development stages. Auxiliary skills do not add development stages; formal Spec/Tasks, progress tracking, and completion checks remain owned by those stages.
+Codex and Cursor each install these nine method skills alongside the nine public entry skills; Claude Code discovers the root `skills/` directly; OpenCode registers the same root files as `helix-<name>` method skills; Qoder declares both skill roots in `.qoder-plugin/plugin.json`, so it sees these nine method skills plus nine `helix:<command>` entry skills. The four lifecycle commands still use the workflow router; `status` and `config` do not advance development stages. Auxiliary skills do not add development stages; formal Spec/Tasks, progress tracking, and completion checks remain owned by those stages.
 
 `git-diff-impact` requires no Init, active feature, or platform service. For example: “Use HelixHarness git-diff-impact to analyze uncommitted changes, --no-save.” You may instead specify two commits or branches and optional `--req` / `--design` documents. Markdown reports default to `diff-impact-reports/`; `--out` selects another location. The skill does not fix code or change review verdicts.
 

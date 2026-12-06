@@ -38,9 +38,11 @@ OpenCode 适配使用原生工具和会话 Hook，但未提供等价的 SessionS
 
 有代码库时结合相关实现探索方案；没有代码库时先澄清想法与约束。Skill 交付讨论摘要或调试结果后结束；用户可自行将结果作为后续需求输入。两项 Skill 不创建 feature、Spec/Tasks 或 eval-log，不推进研发阶段。
 
-这两项是辅助 Skill，不增加研发阶段，公开入口另含 status 与 config。Codex、Cursor 与 Qoder 使用各自生成的宿主薄入口（`hosts/<host>/skills/`），Claude Code 直接发现根 `skills/`，OpenCode 注册 `helix-<name>` 方法 Skill；详细示例见[使用指南](../docs/user-guide.zh-CN.md#从想法或异常开始)。
+这两项是辅助 Skill，不增加研发阶段，公开入口另含 status 与 config。Codex 与 Cursor 使用各自生成的宿主薄入口（`hosts/<host>/skills/`），Qoder 与 Claude Code 直接发现根 `skills/`，OpenCode 注册 `helix-<name>` 方法 Skill；详细示例见[使用指南](../docs/user-guide.zh-CN.md#从想法或异常开始)。
 
 可选的 [git-diff-impact](skills/git-diff-impact/SKILL.md) 可独立分析 Git 改动的调用链、业务影响和兼容性。显式要求“使用 HelixHarness git-diff-impact，分析当前未提交改动，--no-save”即可，无需 Init 或 feature。默认保存 Markdown 报告到 `diff-impact-reports/`；日常 Apply 不自动调用，也不改变评审状态。`code-review` / `tdd` 当前仍依赖 HelixHarness 的 Spec 和执行上下文，没有独立模式。
+
+可选的 [domain-knowledge](skills/domain-knowledge/SKILL.md) 在全域知识仓库中使用：读取 Archive 生成的回写分支或 outbox 补丁，逐条目合入、标记冲突与废弃状态、登记来源并运行 `knowledge_sources.py lint`。只修改知识仓库工作区，不提交、不推送；规则见 [全域知识源协议](reference/domain-knowledge-protocol.md)。
 
 ## 项目结构
 

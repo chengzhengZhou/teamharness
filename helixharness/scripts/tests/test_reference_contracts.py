@@ -53,21 +53,37 @@ class ReferenceContractsTest(unittest.TestCase):
     def test_global_knowledge_contract_is_wired(self):
         protocol = (ROOT / 'reference/domain-knowledge-protocol.md').read_text()
         for section in ('## 6. 状态与降级', '## 7. Propose 使用', '## 8. Spec「知识引用」',
-                        '## 9. Apply 与 Archive', '## 11. 安全与隐私'):
+                        '## 9. Apply 使用', '## 10. Archive 回写建议', '## 11. Workspace 集成',
+                        '## 13. 安全与隐私'):
             self.assertIn(section, protocol)
+        for contract in ('--suggestions -', '永不阻断', 'helix/writeback/', 'knowledge_writeback'):
+            self.assertIn(contract, protocol)
         loading = (ROOT / 'reference/loading-protocol.md').read_text()
         self.assertIn('## 7. 全域知识源', loading)
-        self.assertIn('knowledge_sources.py resolve', loading)
+        for entry in ('`resolve`', '`spec-refs`'):
+            self.assertIn(entry, loading)
         propose = (ROOT / 'workflows/single/propose.md').read_text()
         self.assertIn('scripts/knowledge_sources.py" resolve', propose)
         self.assertIn('reference/domain-knowledge-protocol.md', propose)
         self.assertIn('### 知识引用', propose)
-        self.assertIn('### 知识引用', (ROOT / 'templates/spec.md.tpl').read_text())
+        apply = (ROOT / 'workflows/single/apply.md').read_text()
+        self.assertIn('scripts/knowledge_sources.py" spec-refs', apply)
+        archive = (ROOT / 'workflows/single/archive.md').read_text()
+        self.assertIn('### 全域知识回写建议', archive)
+        self.assertIn('writeback --suggestions - --confirmed', archive)
+        self.assertLess(archive.index('### 全域知识回写建议'), archive.index('## 4. 完成归档'))
+        for path in ('templates/spec.md.tpl', 'templates/workspace-spec.md.tpl'):
+            self.assertIn('### 知识引用', (ROOT / path).read_text())
+        self.assertIn('external-sources.yaml', (ROOT / 'workflows/workspace/propose.md').read_text())
+        self.assertIn('## 3. 全域知识回写建议', (ROOT / 'workflows/workspace/archive.md').read_text())
+        self.assertIn('knowledge_sources.py resolve', (ROOT / 'agents/init-workspace-bootstrap.md').read_text())
         self.assertIn('--knowledge-source-path', (ROOT / 'commands/config.md').read_text())
-        self.assertIn('--knowledge-source', (ROOT / 'commands/init.md').read_text())
-        for stage in ('apply', 'archive'):
-            self.assertNotIn('knowledge_sources.py', (ROOT / f'workflows/single/{stage}.md').read_text())
-
+        init = (ROOT / 'commands/init.md').read_text()
+        self.assertIn('--knowledge-source', init)
+        self.assertNotIn('workspace_unsupported', init)
+        skill = (ROOT / 'skills/domain-knowledge/SKILL.md').read_text()
+        self.assertIn('disable-model-invocation: true', skill)
+        self.assertIn('knowledge_sources.py" lint', skill)
 
 if __name__ == '__main__':
     unittest.main()

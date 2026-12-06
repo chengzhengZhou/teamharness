@@ -25,6 +25,8 @@ Workspace 根不要求是 Git 仓库，也不启动一份伪造的跨 Git HelixH
 - 安全、可观测性以及跨仓端到端验收；
 - 每个 repo 的测试 seam 与 handoff 边界。
 
+Workspace 根存在 `docs/knowledge/external-sources.yaml` 时，Coordinator 在调查前按 `reference/loading-protocol.md` 第 7 节与 `reference/domain-knowledge-protocol.md` 第 7、11 节，以 `--repo-root "{workspace_root}"` 执行 `resolve`、`index`、`read` 加载全域知识；`blocking=true` 时以 `blocked + prerequisite_missing` 结束，其他不可用状态降级继续。关于其他系统的事实以全域知识为准，关于某个子仓自身的事实以该仓代码为准。
+
 共享理解确认前不得创建任何 feature 工件。
 
 同一未归档 Workspace 在 Apply 中返回需求决策时，由 Coordinator 汇总并取得明确决定，
@@ -55,6 +57,8 @@ testing_seam_confirmed: true
 
 概要设计是跨仓静态合同，也是 Coordinator 的唯一静态调度输入。它必须包含技术架构 Mermaid 图、端到端 Mermaid 时序图、Repo 责任与依赖矩阵、稳定的 `C-NN` 跨仓契约、数据/状态归属、兼容/发布/回滚、稳定性/安全/可观测性、跨仓验收标准和逐仓 Repo Handoff。不得把运行状态、临时 receipt 或任务完成度写成第二份根工件。
 
+本需求实际依赖了全域知识条目时，在根 Spec 的「已确认决策与非目标」之后追加 `### 知识引用`（格式同 Single Spec，使用完整提交号），并在对应 Repo Handoff 中注明该仓相关的引用行；该节属于根 Spec 正文，受 `workspace_contract_sha256` 保护。
+
 生成后执行：
 
 ```bash
@@ -78,6 +82,8 @@ execution_scope: single
 workspace_repo: {repo_key}
 workspace_contract_sha256: {workspace_spec_receipt}
 ```
+
+根 Spec 含「知识引用」时，子仓 Single Propose 把 Repo Handoff 中与本仓相关的引用行原样写入自己 Spec 的「知识引用」，需要读取时以 `--repo-root "{workspace_root}" --commit <根 Spec 记录的提交>` 执行，不再独立选择全域知识版本；子仓登记文件锁定的提交不同时以根 Spec 为准并提示一行。
 
 `write` repo 的本地方案覆盖实现与验证；`read` repo 只生成兼容性检查任务，不得引入业务代码修改。每个子仓必须独立通过：
 
