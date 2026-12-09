@@ -1,6 +1,6 @@
 # HelixHarness Host API 1.1 / 1.2
 
-HelixHarness 提供 Claude Code、Codex、Cursor 和 OpenCode Host Kit。公共业务契约与宿主运行机制保持解耦：
+HelixHarness 提供 Claude Code、Codex、Cursor、OpenCode、Qoder 和 WorkBuddy Code CLI（CodeBuddy 预览）Host Kit。公共业务契约与宿主运行机制保持解耦：
 `commands/`、`workflows/`、共享 `skills/`、`agents/` 和 `templates/` 定义业务结果，`hosts/{host-id}/`
 只定义如何在某个宿主中安装、发现和执行。
 
@@ -14,6 +14,8 @@ HelixHarness 提供 Claude Code、Codex、Cursor 和 OpenCode Host Kit。公共�
 
 - `claude-code`：原生命令、Hook 生命周期、原生 Agent、Claude marketplace；
 - `codex`：Skill 命令投影、独立启动/结束 Hook 与命令驱动阶段生命周期、Codex subagent、Codex marketplace；
+- `codebuddy`：独立 Skill 投影、SessionStart 绑定和项目级巡检；Host API 1.1 / Preview（[WorkBuddy Code CLI / macOS](../hosts/codebuddy/installer.md)，待实机验收），不接入遥测和 Helix 托管更新；
+- `qoder`：独立 Skill 投影与本地 ZIP 分发；Host API 1.1 / Preview（[Qoder 安装说明](../hosts/qoder/installer.md)）；
 - `cursor`：独立 Skill 投影、Cursor 原生 hooks、Task 子代理与 Cursor plugin 分发；Stable（桌面范围）；
 - `opencode`：插件注册原生命令/Skill/Agent、命令、原生 `skill` 工具、Skill mention 与原生 Skill 激活的会话目录绑定、原生 subagent 和 OpenCode plugin 分发；Host API 1.1 / Stable（macOS、OpenCode 2.3.2；详见[支持矩阵](../../docs/opencode-testing.md)）。
 
@@ -143,7 +145,7 @@ Context，不在每条命令中启动 Python 重新识别。
 
 ## 插件 Hook 分发
 
-Claude Code、Codex 与 Cursor 的原生 plugin manifest 必须显式声明 `hosts/{host-id}/hooks.json`。
+Claude Code、Codex、Cursor 与 CodeBuddy 的原生 plugin manifest 必须显式声明 `hosts/{host-id}/hooks.json`。
 不得发布根目录默认 `hooks/hooks.json`，以免客户端自动装载另一个宿主的入口。
 OpenCode 不发布 hook manifest；`opencode/index.ts` 在插件 setup 中注册入口，按 `hosts/opencode/lifecycle.md` 声明 `session_start=emulated`、`session_events=unsupported`。
 Hook 入口位于对应 Host Kit，绑定自身安装目录的规范 manifest，转换宿主事件与环境持久化。

@@ -1,0 +1,47 @@
+{
+  "host_id": "codebuddy",
+  "host_api_version": "1.1",
+  "aliases": ["workbuddy-code"],
+  "support": {
+    "level": "preview",
+    "display_name": "WorkBuddy Code CLI (CodeBuddy)",
+    "evidence": null,
+    "limitations": [
+      "首期目标为 macOS WorkBuddy Code CLI；安装、入口展开、Hook 注入与实际研发闭环尚无客户端验收。IDE、其他平台及版本不在已验证范围。",
+      "九个公共入口使用 Skill 投影；子代理写域由父流程约束，等待和终态以当前工具回执为准。",
+      "不安装统计运行时；HelixHarness 内不执行插件更新，使用宿主管理已安装版本。",
+      "不适配 Claude 技能级 D2C Hook，也不把 PostToolUse 项目检查视为写入拦截或完成证据。"
+    ]
+  },
+  "capabilities": {
+    "command_surface": "emulated",
+    "skill_discovery": "native",
+    "session_start": "native",
+    "session_end": "unsupported",
+    "stop_hook": "unsupported",
+    "failure_hook": "unsupported",
+    "command_lifecycle": "emulated",
+    "workflow_transition": "emulated",
+    "subagents": "emulated",
+    "unit_test_workflow": "emulated",
+    "task_tracking": "emulated",
+    "project_hooks": "native",
+    "session_events": "unsupported",
+    "telemetry": "unsupported",
+    "plugin_install": "native",
+    "plugin_update": "unsupported"
+  },
+  "adapters": {
+    "distribution": "resource:.codebuddy-plugin/plugin.json",
+    "installer": "resource:hosts/codebuddy/installer.md",
+    "command_projection": "resource:hosts/codebuddy/command-projection.json",
+    "runtime": "resource:hosts/codebuddy/runtime.md",
+    "subagent_protocol": "resource:hosts/codebuddy/subagent.md",
+    "workflow_transition": "resource:hosts/codebuddy/workflow-transition.md",
+    "project_config": "resource:hosts/codebuddy/project.json",
+    "project_hooks": "resource:hosts/codebuddy/project-hooks.json",
+    "ut": "resource:hosts/codebuddy/ut.md",
+    "lifecycle": "resource:hosts/codebuddy/lifecycle.md",
+    "telemetry_protocol": "resource:hosts/shared/telemetry.md"
+  }
+}

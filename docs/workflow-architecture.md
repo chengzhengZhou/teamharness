@@ -25,7 +25,7 @@ Workspace 子任务从公共入口进入 Single 正文，根目录不写子仓�
 
 [`Host API`](../helixharness/reference/host-api.md) 定义 manifest 和适配器合同。
 Claude Code 使用原生命令，Codex 与 Cursor 使用各自的 Skill 投影；OpenCode 由插件注册原生命令、方法 Skill 和 Agent，绑定当前仓库与会话的 Host Context；宿主机制由 `hosts/{host-id}/` 提供。
-Claude Code、Codex 与 Cursor 的原生插件清单显式选择各自的 hook 配置；OpenCode 不发布 hook manifest。宿主入口负责固定身份和事件转换，
+[WorkBuddy Code CLI（CodeBuddy 预览）](installation.md#codebuddy-preview) 使用独立 Skill 投影和 SessionStart 绑定，单仓 Init 合并 `CODEBUDDY.md` 与项目巡检配置。Claude Code、Codex、Cursor 与 CodeBuddy 的原生插件清单显式选择各自的 hook 配置；OpenCode 不发布 hook manifest。宿主入口负责固定身份和事件转换，
 共享生命周期逻辑不得根据平台名称、环境变量或缓存目录猜测宿主。
 
 宿主 Init 入口加载 `project_config`、`project_hooks`；UT 入口加载 `ut`。

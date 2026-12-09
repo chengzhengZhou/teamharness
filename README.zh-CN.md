@@ -10,7 +10,7 @@
 
 从插件开始即可。当你希望改进 Harness 本身时，可选的 **helixharness-platform** 帮助框架维护者观测使用过程、对比框架版本，并在采纳候选改进前验证效果。
 
-**9 个命令 · Codex / Claude Code / Cursor / [OpenCode（macOS Stable）](docs/opencode-testing.md) / [Qoder](helixharness/hosts/qoder/installer.md) · 单仓 / 多仓 Workspace · Apache-2.0**
+**9 个命令 · Codex / Claude Code / Cursor / [OpenCode（macOS Stable）](docs/opencode-testing.md) / [Qoder](helixharness/hosts/qoder/installer.md) / [WorkBuddy Code CLI（CodeBuddy 预览）](docs/installation.md#codebuddy-preview) · 单仓 / 多仓 Workspace · Apache-2.0**
 
 [快速开始](#快速开始) · [命名故事](#名字背后的故事) · [框架亮点](#框架亮点) · [框架迭代平台](#围绕-helixharness-框架的迭代平台) · [使用指南](docs/user-guide.zh-CN.md)
 

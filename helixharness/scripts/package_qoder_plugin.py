@@ -45,7 +45,7 @@ QODER_SKILL_ENTRY_ROOT = PurePosixPath("hosts/qoder/skills")
 
 # Owned by other hosts, or not part of the Qoder surface at all.
 EXCLUDED_TOP_LEVEL = {".claude-plugin", ".codex-plugin", "SKILL.md", "dist"}
-EXCLUDED_PATHS = {PurePosixPath("hosts/claude-code"), PurePosixPath("hosts/codex")}
+EXCLUDED_PATHS = {PurePosixPath("hosts/claude-code"), PurePosixPath("hosts/codex"), PurePosixPath("scripts/tests")}
 EXCLUDED_NAMES = {"__pycache__", ".DS_Store", ".git", ".ruff_cache", ".pytest_cache", "output"}
 EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".coverage"}
 

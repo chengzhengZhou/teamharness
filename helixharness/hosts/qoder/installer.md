@@ -13,7 +13,7 @@
 python3 scripts/package_qoder_plugin.py            # 产出 dist/helix-<version>.zip
 ```
 
-脚本按白名单收文件：清单与 `hooks/hooks.json`、`agents/`、`commands/`、`scripts/`、`reference/`、
+脚本按白名单收文件：清单与 `hooks/hooks.json`、`agents/`、`commands/`、`scripts/`（不含 `scripts/tests/`）、`reference/`、
 `skills/`、`templates/`、`workflows/`、`hosts/qoder/`、`hosts/shared/`、
 `hosts/host-manifest-v1.schema.json`，以及 `README.md`、`PLUGIN_USAGE.md` 与许可证文件。其他宿主表面和
 本地文件（`hosts/cursor/`、`hosts/opencode/`、`hosts/claude-code/`、`hosts/codex/`、`opencode/`、

@@ -34,6 +34,11 @@ class CursorFullBundleUpdateTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(_distributed(PurePosixPath(name)))
 
+    def test_distribution_keeps_codebuddy_host_kit_with_its_manifest(self):
+        for name in (".codebuddy-plugin/plugin.json", "hosts/codebuddy/host.json"):
+            self.assertTrue(_distributed(PurePosixPath(name)), name)
+        self.assertFalse(_distributed(PurePosixPath(".codebuddy/settings.json")))
+
     def test_installed_bundle_runs_without_checkout_pythonpath_and_updates_itself(self):
         self._installed_bundle_scenario()
 

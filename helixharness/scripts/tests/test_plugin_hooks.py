@@ -15,18 +15,19 @@ class PluginHooksTest(unittest.TestCase):
         for host, manifest_path in (
             ("codex", ".codex-plugin/plugin.json"),
             ("claude-code", ".claude-plugin/plugin.json"),
+            ("codebuddy", ".codebuddy-plugin/plugin.json"),
         ):
             with self.subTest(host=host):
                 manifest = json.loads((ROOT / manifest_path).read_text())
                 path = manifest.get("hooks", "./hooks/hooks.json")
                 hooks = json.loads((ROOT / path).read_text())["hooks"]
                 command = hooks["SessionStart"][0]["hooks"][0]["command"]
-                # Both products expose compatibility environment variables. They
-                # must never decide the identity of this installed entrypoint.
+                # Compatibility environment variables must not select the host.
                 env = {
                     "PATH": os.environ["PATH"],
                     "PLUGIN_ROOT": str(ROOT),
                     "CLAUDE_PLUGIN_ROOT": str(ROOT),
+                    "CODEBUDDY_PLUGIN_ROOT": str(ROOT) if host == "codebuddy" else "not-the-installed-source",
                     "CODEX_THREAD_ID": "fixture-codex",
                     "CLAUDE_SESSION_ID": "fixture-claude",
                 }
@@ -34,8 +35,8 @@ class PluginHooksTest(unittest.TestCase):
                     env.update({key: value for key, value in os.environ.items()
                                 if key.upper() in {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"}})
                 shell = git_bash()
-                if os.name == "nt" and host == "claude-code" and shell is None:
-                    self.skipTest("Git for Windows POSIX shell is required for Claude hooks")
+                if os.name == "nt" and host != "codex" and shell is None:
+                    self.skipTest(f"Git for Windows POSIX shell is required for {host} hooks")
                 if shell is not None:
                     env["PATH"] = str(Path(shell).parent) + os.pathsep + env["PATH"]
                 argv = [shell or "sh", "-c", command]

@@ -158,6 +158,22 @@ ZIP 根即插件根，只按白名单收 Qoder 表面：`.qoder-plugin/plugin.js
 
 Qoder 没有等价 marketplace CLI，插件的 `plugin_update` 声明为 `unsupported`，`/helix:update` 会返回阻断状态；升级须重新打包并安装新版 ZIP。Qoder Host Kit 声明了基于形状的陈旧绑定策略，重跑 `/helix:init` 时按 `--linter` 参数与脚本路径识别早先写入的检查命令，无论版本目录或路径写法怎么变都会自动收敛重复条目，`check` 默认把残留差异报为 warning，`--strict` 才判失败；用户自己的其他 Hook 不受影响。完整打包列表、能力边界与验收清单见 [Qoder 安装合同](../helixharness/hosts/qoder/installer.md)。
 
+<a id="codebuddy-preview"></a>
+
+## WorkBuddy Code CLI / CodeBuddy Preview
+
+The preview targets the WorkBuddy Code CLI on macOS, not the IDE. In a disposable application repository, use `codebuddy --plugin-dir /absolute/path/teamharness/helixharness` for a single-session load. Alternatively, run the following inside WorkBuddy Code CLI with the absolute path to the repository checkout:
+
+```text
+/plugin marketplace add /absolute/path/teamharness
+/plugin install helix@helixharness-marketplace
+/reload-plugins
+```
+
+Use one source at a time. Open a fresh session and start with `/helix:status`. The preview uses nine `/helix:<command>` Skill entrypoints. Init merges `CODEBUDDY.md` and adds project checks to `.codebuddy/settings.json`. Native client acceptance is pending; telemetry, Helix-managed updates and Claude-specific D2C hooks are not included. See the [installer and acceptance checklist](../helixharness/hosts/codebuddy/installer.md).
+
+预览版以 macOS 上的 WorkBuddy Code CLI 为目标，尚未覆盖 IDE。可在一次性业务仓库用 `codebuddy --plugin-dir /绝对路径/teamharness/helixharness` 临时加载，也可在 CLI 内按此节命令添加本地市场并安装。只保留一个来源，重载后新开会话，先试 `/helix:status`。九个 `/helix:<command>` 通过 Skill 投影；Init 合并 `CODEBUDDY.md`，并在 `.codebuddy/settings.json` 添加项目巡检。客户端实机验收待完成，首期不包含统计、Helix 托管更新和 Claude 专属 D2C Hook。详见[安装说明及验收清单](../helixharness/hosts/codebuddy/installer.md)。
+
 ## Updates
 
 On Claude Code and Codex, run `/helix:update` in the host conversation. The plugin checks the configured marketplace, shows an available update and uses the host adapter after authorization. Cursor uses `/helix-update` for registered Helix-managed local installations on macOS/Linux, following the same check, confirmation and one-time authorization protocol. Manual copies and Cursor marketplace installations use their original update mechanism. OpenCode's `/helix:update` supports clean source checkouts with an explicit Git upstream through the same confirmation protocol, pins the approved commit and only fast-forwards. Dirty, detached or package-managed copies require their original manual mechanism. Restart or reload OpenCode and open a new session after an update. Rollback remains an explicit source-revision selection, not an automatic reset; see the [OpenCode update and rollback steps](../helixharness/hosts/opencode/installer.md#更新回退与卸载). Qoder declares `plugin_update` as `unsupported` because the App has no marketplace CLI — upgrade by bumping `.qoder-plugin/plugin.json` `version`, rebuilding the ZIP with `scripts/package_qoder_plugin.py` and installing it through the App; the new version replaces the older cache and any session opened before the install continues using the previously bound plugin root.

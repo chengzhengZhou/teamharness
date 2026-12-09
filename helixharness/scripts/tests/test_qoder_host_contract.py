@@ -218,6 +218,8 @@ class QoderPackagingTest(unittest.TestCase):
             PurePosixPath("hooks/hooks.json"),
             PurePosixPath("dist/helix-1.1.0.zip"),
             PurePosixPath("scripts/__pycache__/x.pyc"),
+            PurePosixPath("scripts/tests/test_qoder_host_contract.py"),
+            PurePosixPath("scripts/tests/test_codebuddy_host_contract.py"),
         ):
             self.assertFalse(packager.is_packaged(relative), str(relative))
 

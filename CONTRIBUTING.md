@@ -36,7 +36,7 @@ Tests must use synthetic data and mock paid model calls, external workers and ne
 - `helixharness-platform/web_ui/`: composition and UI; `eval/`, `bench/`, `evolution/` remain independent modules.
 - Root `.claude-plugin/marketplace.json`: combined-repository distribution, with source `./helixharness`.
 
-Keep generated host projections aligned when changing plugin commands or skills. Plugin tests belong in `helixharness/scripts/tests/`. For platform UI changes, validate the real Demo page as well as relevant Web tests.
+Keep generated host projections aligned when changing plugin commands or skills. From `helixharness/`, regenerate the CodeBuddy projection with `python3 hosts/codebuddy/project_skills.py --write`; verify it with `python3 hosts/codebuddy/project_skills.py --check`. Plugin tests belong in `helixharness/scripts/tests/`. For platform UI changes, validate the real Demo page as well as relevant Web tests.
 
 Plugin development references: [Host API](helixharness/reference/host-api.md), [scan protocol](helixharness/reference/scan-agent-protocol.md), [script exit codes](helixharness/reference/script-exit-codes.md), [working directory rules](helixharness/reference/skill-runtime-working-directory.md), [frontend loading](helixharness/reference/frontend-loading.md), and [loading protocol](helixharness/reference/loading-protocol.md).
 

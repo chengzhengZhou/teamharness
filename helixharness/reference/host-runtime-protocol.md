@@ -13,6 +13,7 @@ Host Context 在 command/Skill 进入业务工作流前由安装分发或宿主�
 2. Codex 的 `hosts/codex/skills/{entry}/SKILL.md` plugin Skill 表面绑定 `hosts/codex/host.json`；
 3. Cursor 的 `hosts/cursor/skills/{entry}/SKILL.md` plugin Skill 表面绑定 `hosts/cursor/host.json`；
 4. OpenCode 的 `opencode/index.ts` 注册原生命令和方法 Skill，绑定 `hosts/opencode/host.json` 以及当前仓库与会话；只通过 TypeScript 注册和注入 Host Context，不借用其他宿主的启动 hooks。
+5. WorkBuddy Code CLI 的 `hosts/codebuddy/skills/{entry}/SKILL.md` 绑定 `hosts/codebuddy/host.json`；只接受当前入口展开的安装路径或实际入口路径，并校验已有的 SessionStart 绑定。
 
 “分发表面绑定”是一种确定性入口绑定，不要求宿主额外设置环境变量或在目标项目
 生成 settings：当前产品加载 `resources.command_projection` 已声明的原生命令或宿主 Skill

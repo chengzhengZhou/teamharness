@@ -1,0 +1,10 @@
+{
+  "name": "helix",
+  "version": "1.1.0",
+  "description": "HelixHarness workflow for WorkBuddy Code CLI (Preview)",
+  "author": {"name": "HelixHarness contributors"},
+  "license": "Apache-2.0",
+  "commands": [],
+  "skills": "./hosts/codebuddy/skills/",
+  "hooks": "./hosts/codebuddy/hooks.json"
+}

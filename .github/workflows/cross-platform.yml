@@ -38,7 +38,9 @@ jobs:
         run: python scripts/run_tests.py
       - name: Host projections
         working-directory: helixharness
-        run: python scripts/codex_skill_projection.py --check
+        run: |
+          python scripts/codex_skill_projection.py --check
+          python hosts/codebuddy/project_skills.py --check
       - name: Platform suite
         working-directory: helixharness-platform
         run: python -m pytest -q

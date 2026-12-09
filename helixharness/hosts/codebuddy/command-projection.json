@@ -1,0 +1,42 @@
+{
+  "projection_version": "1.0",
+  "surface": "skill",
+  "entrypoints": {
+    "apply": [
+      "hosts/codebuddy/skills/apply/SKILL.md",
+      "commands/apply.md"
+    ],
+    "archive": [
+      "hosts/codebuddy/skills/archive/SKILL.md",
+      "commands/archive.md"
+    ],
+    "bug-fix": [
+      "hosts/codebuddy/skills/bug-fix/SKILL.md",
+      "commands/bug-fix.md"
+    ],
+    "config": [
+      "hosts/codebuddy/skills/config/SKILL.md",
+      "commands/config.md"
+    ],
+    "init": [
+      "hosts/codebuddy/skills/init/SKILL.md",
+      "commands/init.md"
+    ],
+    "propose": [
+      "hosts/codebuddy/skills/propose/SKILL.md",
+      "commands/propose.md"
+    ],
+    "status": [
+      "hosts/codebuddy/skills/status/SKILL.md",
+      "commands/status.md"
+    ],
+    "update": [
+      "hosts/codebuddy/skills/update/SKILL.md",
+      "commands/update.md"
+    ],
+    "ut": [
+      "hosts/codebuddy/skills/ut/SKILL.md",
+      "commands/ut.md"
+    ]
+  }
+}
