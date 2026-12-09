@@ -8,13 +8,13 @@ OpenSpec 和 superpowers 的概念与技能命名致谢保留如下；mattpocock
 
 ## Knowledge design skills
 
-以下技能及其随附 `references/` 文档改编自 Knowledge 仓库 `skills/`（核对版本 `caff8fc`，Apache-2.0，许可证见 [LICENSE](LICENSE)）；上游名称保留在各技能的来源声明中：
+以下技能及其随附 `references/` 文档来源于 Knowledge 仓库 `skills/`（核对版本 `caff8fc`，Apache-2.0，许可证见 [LICENSE](LICENSE)）。对应的上游技能如下：
 
-- [需求澄清](skills/clarify-requirements/SKILL.md)
-- [系统现状盘点](skills/maintain-system-context/SKILL.md)
-- [需求到系统拆解](skills/decompose-requirements-to-systems/SKILL.md)
-- [单系统详细设计](skills/design-system-details/SKILL.md)
-- [设计产物评审](skills/review-design-artifacts/SKILL.md)
+- [需求澄清](skills/clarify-requirements/SKILL.md)：`eng-clarify-requirements`
+- [系统现状盘点](skills/maintain-system-context/SKILL.md)：`eng-maintain-system-context`
+- [需求到系统拆解](skills/decompose-requirements-to-systems/SKILL.md)：`eng-decompose-requirements-to-systems`
+- [单系统详细设计](skills/design-system-details/SKILL.md)：`eng-design-system-details`
+- [设计产物评审](skills/review-design-artifacts/SKILL.md)：`eng-review-design-artifacts`
 
 HelixHarness 适配了用户调用、证据加载、可选笔记、只读现状和 Propose 交接约定；未引入上游编排或实现技能。
 

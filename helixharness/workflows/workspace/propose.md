@@ -16,7 +16,9 @@ Workspace 根不要求是 Git 仓库，也不启动一份伪造的跨 Git HelixH
 
 ## 2. 收敛跨仓决策
 
-按照 HelixHarness Propose 的 design-tree 与共享理解规则调查 Workspace 入口、registry、各目标 repo 的 Harness/Knowledge/代码事实，并一次展示当前完整 frontier。用户提供讨论摘要或设计预研产物时，按 [设计预研与交接](../../reference/engineering-design-handoff.md#交给-propose) 复核并复用仍成立的已确认决定。阻断项和冲突进入对应决策分支，不自动运行预研或视为已确认。除单仓通常决策外，必须关闭这些跨仓决策：
+在通用来源读取前先识别显式设计交接。用户把 `docs/design/{feature}/handoff.md` 作为需求来源时，Coordinator 按 [设计预研与交接](../../reference/engineering-design-handoff.md#交给-propose) 在首次读取前以 Workspace 根为基准校验路径、目录中的 feature 和普通文件类型；读取后核对文档需求标识，再逐一验证并读取 `## 设计文档` 中的直接相对链接。不扫描目录、不递归读链。路径不安全、缺失、不可读或标识不匹配时请用户修正，不回退为通用来源。
+
+按照 HelixHarness Propose 的 design-tree 与共享理解规则调查 Workspace 入口、registry、各目标 repo 的 Harness/Knowledge/代码事实，并一次展示当前完整 frontier。以当前证据复核用户提供的讨论摘要或设计预研产物，复用仍成立的已确认决定，阻断项和冲突进入对应决策分支。不写设计稿、不自动运行预研。把相关详设要点纳入正式根 Spec 的对应 Repo Handoff，不以预研稿代替根 Spec 派发给子仓。除单仓通常决策外，必须关闭这些跨仓决策：
 
 - 纳入交付的 repo、每个 repo 的 `write|read` 模式、职责和非目标；
 - 服务、接口、事件、数据模型和错误语义的 owner/consumer；

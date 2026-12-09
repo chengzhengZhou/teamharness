@@ -700,9 +700,13 @@ Codex and Cursor each install these fourteen method skills alongside the nine pu
 
 ### Design discovery and handoff
 
-For unclear or cross-system changes, explicitly invoke whichever design skills you need: clarify → map the current system → decompose responsibilities → design each affected system → review the design. You can reuse existing notes or skip steps. These skills return summaries by default, use the registered project/global knowledge read-only, and never write implementation or formal feature artifacts.
+For unclear or cross-system changes, explicitly invoke whichever design skills you need: clarify → map the current system → decompose responsibilities → design each affected system → review the design. Reuse existing notes or skip steps; the skills do not run automatically. They use project and registered global knowledge read-only and never write implementation or formal feature artifacts.
 
-When ready, pass the summary or a saved note to `/helix:propose <feature> <summary-or-path>` in the coding assistant. Propose checks current evidence, carries forward confirmed decisions, and resolves outstanding questions before writing the formal Spec and Tasks. Continue with `/helix:apply` and `/helix:archive`, or use Propose `--loop`. This does not import the upstream implementation pipeline or replace Apply's code review. See the [design handoff contract](../helixharness/reference/engineering-design-handoff.md).
+Once the project root, feature, and target are clear, the skills save Markdown under `docs/design/<feature>/` at the repository or Workspace root. They create only the files needed: `clarification.md`, `context.md`, `decomposition.md`, one `systems/<system-id>.md` per system, and `review.md`. Ask to “discuss only” or “do not save” to keep the result in the conversation. Unresolved blockers stay in a draft. To revise a design, name the target document or system; unrelated drafts stay untouched, and an old review does not cover changed content.
+
+To hand off several notes, explicitly ask for `handoff.md`, then run `/helix:propose <feature> docs/design/<feature>/handoff.md` in the coding assistant. Propose reads only the same-feature design files directly listed under `## 设计文档` in the handoff. You can still pass plain text, a summary, or an individual file without a handoff.
+
+Propose checks current evidence, carries forward confirmed decisions, and resolves outstanding questions before producing the formal Spec and Tasks. In Workspace mode, the Coordinator uses the formal root Spec to dispatch to child repositories. Editing a design note does not change an agreed Spec: use `/helix:bug-fix` in Single mode or `/helix:propose ... --revise` in Workspace mode. Continue with `/helix:apply` and `/helix:archive`, or use Propose `--loop`. Design review does not replace Apply's code review. See the [design handoff contract](../helixharness/reference/engineering-design-handoff.md).
 
 ### Start with an idea or a failure
 

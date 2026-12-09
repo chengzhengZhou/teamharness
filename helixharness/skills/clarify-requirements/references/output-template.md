@@ -1,6 +1,6 @@
 # Output Template
 
-Use this Markdown structure for the clarification summary. Return it in the conversation by default; save only as allowed by the shared design handoff protocol.
+Use this structure for `clarification.md`. Save or update it in place by default under the [shared design handoff protocol](../../../reference/engineering-design-handoff.md); return it only in the conversation if the user asks not to save. Mark unresolved blockers in a draft.
 
 ```markdown
 # 需求澄清分析

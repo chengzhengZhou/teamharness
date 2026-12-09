@@ -1,11 +1,11 @@
 # Output Template
 
-Use this structure for the design summary. Return it in the conversation by default; save only as allowed by the shared design handoff protocol. Adapt sections to the actual change rather than filling every table mechanically.
+Use this structure for `systems/<system-id>.md`. Save or update the target system's file in place by default under the [shared design handoff protocol](../../../reference/engineering-design-handoff.md); return it only in the conversation if the user asks not to save. Adapt sections to the actual change rather than filling every table mechanically.
 
 - Expand new and modified contracts, fields, and behavior. Reference unchanged content with its verified version; retain any context necessary to implement the change.
 - For an inapplicable section, briefly state why and omit empty tables. Remove instructional text and unfilled placeholders from the final document.
 - Reuse upstream requirement/change-point IDs. Assign stable local IDs to capabilities, interfaces/events, data changes, flows/rules, non-functional requirements, and acceptance points; reuse them across the traceability matrix and detail sections. Do not invent upstream IDs; use a document section locator if none exists.
-- Use the project or global knowledge indexes when available without modifying them. If saving an explicitly requested note, calculate Markdown links relative to that note. Record evidence with repository-relative paths or global knowledge source, commit, and item ID; never guess an index path.
+- Use the project or global knowledge indexes when available without modifying them. Calculate Markdown links relative to the saved design file. Record evidence with repository-relative paths or global knowledge source, commit, and item ID; never guess an index path.
 - Record actual inspected versions and distinguish source facts, proposed decisions, and accepted assumptions. Do not fabricate existing endpoints/schema facts, metric targets, repository URLs, owner names, or approval status. Label newly designed endpoints and data definitions as proposed changes, not verified existing behavior.
 - Resolve all P0/P1 design questions before saving the final document. Keep only non-blocking P2/P3 follow-ups and accepted risks/assumptions; do not downgrade a blocker just to fill the template.
 

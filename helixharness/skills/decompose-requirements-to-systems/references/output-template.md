@@ -1,6 +1,6 @@
 # Output Template
 
-Use this structure for the decomposition summary. Return it in the conversation by default; save only as allowed by the shared design handoff protocol.
+Use this structure for `decomposition.md`. Save or update it in place by default under the [shared design handoff protocol](../../../reference/engineering-design-handoff.md); return it only in the conversation if the user asks not to save. Mark unresolved blockers in a draft.
 
 ```markdown
 # 需求系统拆解与职责划分

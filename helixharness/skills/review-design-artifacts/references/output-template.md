@@ -1,13 +1,14 @@
 # Output Template
 
-Use this structure for the review report. Return it in the conversation by default; save only as allowed by the shared design handoff protocol.
+Use this structure for `review.md`. Save or update only the reviewed scope by default under the [shared design handoff protocol](../../../reference/engineering-design-handoff.md); return it only in the conversation if the user asks not to save. Do not modify the reviewed artifacts or apply an old verdict to a changed or unverifiable baseline.
 
 ```markdown
 # 设计产物评审报告
 
-## 1. 评审范围
+## 1. 评审范围与基线
 - 评审模式：stage / chain
-- 覆盖产物：指定文档或会话内结论，注明澄清、现状、拆解和详设的实际范围
+- 覆盖产物：实际审阅的文件、相关章节及会话内结论
+- 审阅基线：每份文档的可核对版本标识（如内容摘要值）；无法核对时注明
 - 抽查的真实代码/库表：路径与范围（如未执行现实锚定抽查，注明原因）
 - 评审时间：
 

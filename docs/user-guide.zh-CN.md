@@ -701,9 +701,13 @@ Codex 与 Cursor 各安装十四个方法 Skill 和九个公开入口 Skill；Cl
 
 ### 设计预研与交接
 
-需求还不清楚或涉及多个系统时，在编码助手里按需显式调用设计技能：澄清 → 现状 → 系统拆解 → 逐系统详设 → 设计评审。已有结论可直接复用，不要求走完五步。技能默认只返回会话摘要，按需只读加载项目知识和登记的全域知识，不写实现或正式需求工件。
+需求还不清楚或涉及多个系统时，在编码助手里按需显式调用设计技能：澄清 → 现状 → 系统拆解 → 逐系统详设 → 设计评审。已有结论可直接复用，不要求走完五步，也不会自动串联。技能只读使用项目知识和登记的全域知识，不写实现或正式需求工件。
 
-准备好后，在编码助手里执行 `/helix:propose <需求名> <摘要或文件路径>`。Propose 核验现有证据、复用已确认的决定、补齐未决项，确认后生成正式 Spec 和 Tasks。随后执行 `/helix:apply`、`/helix:archive`，或在 Propose 时加 `--loop`。不引入上游的执行流水线，设计评审也不代替 Apply 的代码评审。详见[设计交接协议](../helixharness/reference/engineering-design-handoff.md)。
+项目根、需求名和目标明确后，默认在仓库根或 Workspace 根的 `docs/design/<feature>/` 保存 Markdown。按需生成 `clarification.md`、`context.md`、`decomposition.md`、逐系统的 `systems/<system-id>.md` 和 `review.md`。说「只讨论」或「不保存」就只在会话输出；未关闭的阻断项保留为草稿。二次修改时指定文档或系统，不重写无关稿件；旧评审不覆盖已修改的内容。
+
+要把多份设计稿交给 Propose，先明确要求准备 `handoff.md`，再在编码助手里执行 `/helix:propose <feature> docs/design/<feature>/handoff.md`。Propose 只读取交接文件 `## 设计文档` 中直接列出的本需求设计稿。不用交接文件也可以继续传入需求文本、会话摘要或单个文件。
+
+Propose 核验当前证据、复用已确认的决定、补齐未决项，再生成正式 Spec 和 Tasks。Workspace 的 Coordinator 仍通过正式根 Spec 向子仓派发。改设计稿不会改已确认的 Spec：单仓用 `/helix:bug-fix` 修订，Workspace 用 `/helix:propose ... --revise`。随后执行 `/helix:apply`、`/helix:archive`，或在 Propose 时加 `--loop`。设计评审不代替 Apply 的代码评审。详见[设计交接协议](../helixharness/reference/engineering-design-handoff.md)。
 
 ### 从想法或异常开始
 
