@@ -11,7 +11,7 @@ description: "HelixHarness 初始化入口。默认初始化单服务仓库；�
 > 父流程必须在实际产物、命令指引、Hooks 和统计门禁全部通过后，最后提交 completed/completedAt。
 
 > 面向用户的命令指引：公共正文的 `/helix:xxx` 是逻辑标识；完成报告、错误重试、下一步建议及
-> 子仓初始化指引必须按当前 Host Context 映射入口：Cursor `/helix-xxx`，Claude Code/Codex
+> 子仓初始化指引必须按当前 Host Context 映射入口：Cursor `/helix-xxx`，Claude Code/Codex/Pi Coding Agent
 > `/helix:xxx`。只映射公共命令入口，保持参数、路径、引号、`--loop`、`--workspace` 和 `bug-fix`
 > 名称原义。生成入口的受管常用命令块则同时保留两类宿主标签，不能由最后一次 Init 覆盖另一类写法。
 
@@ -283,7 +283,7 @@ BLOCKED: workspace_init_outputs_missing
 并列出缺失路径。不得把子 repo 下的 `.helixharness/`、`docs/` 或 telemetry 文件视为 workspace root 产物。
 
 父流程还须实际读取根入口的唯一 `<!-- helix:commands:start -->` 至
-`<!-- helix:commands:end -->` 管理区，核对 Cursor 与 Claude Code/Codex 两类标签及 workspace
+`<!-- helix:commands:end -->` 管理区，核对 Cursor 与 Claude Code/Codex/Pi Coding Agent 两类标签及 workspace
 命令适用范围；执行
 `{helix_python} "{plugin_root}/scripts/init_guidance.py" --repo-root "{repo_root}" --platform {canonical_host_id} --mode workspace check`。
 缺项、错误前缀、自定义冲突或坏/重复边界均不得算作完成；不因此新增 workspace 根级 BugFix 支持。
@@ -545,7 +545,7 @@ bootstrap 达到真实终态后，父流程必须逐项检查上述初始化目�
 
 父流程实际读取 Host Kit `entry_file` 的
 `<!-- helix:commands:start -->` 至 `<!-- helix:commands:end -->` 唯一管理区，核对 Cursor
-`/helix-xxx`、Claude Code/Codex `/helix:xxx` 标签及九个公共命令完整。再执行
+`/helix-xxx`、Claude Code/Codex/Pi Coding Agent `/helix:xxx` 标签及九个公共命令完整。再执行
 `{helix_python} "{plugin_root}/scripts/init_guidance.py" --repo-root "{repo_root}" --platform {canonical_host_id} --mode {init_mode} check`。
 该工具只检查命令管理区，不替代入口和产物的语义验收；冲突、坏边界、缺项或错误前缀均必须停止，
 不得提交完成。bootstrap 合并只允许修改合法管理区或精确旧默认区，用户正文不做全局替换。
@@ -554,8 +554,12 @@ service 的 `--knowledge` 导入分支在此验证导入产物后，才补做 St
 项目 hooks 是完成门禁的一部分，不能以 bootstrap 的 `parent-owned` 或合并请求代替实际文件：
 
 - `resources.project_hooks.owner=parent` 时，父流程在 bootstrap 返回后执行
-  `{helix_python} "{plugin_root}/scripts/project_hooks_cli.py" --repo-root {repo_root} --platform {canonical_host_id} merge`。
+  `{helix_python} "{plugin_root}/scripts/project_hooks_cli.py" --repo-root "{repo_root}" --platform "{canonical_host_id}" merge`。
 - `owner=bootstrap` 时由 bootstrap 按原有宿主写入权限执行同一 `merge` 命令；父流程不得绕过宿主配置权限。
+- Claude Code 的 `merge` 同时生成 `docs/harness/linters/_helix_python_runtime.sh` 与
+  `docs/harness/linters/_helix_project_linter.py`。共享项目 hook 时，将这两个文件与
+  `.claude/settings.json` 和更新后的 `.gitattributes` 一起纳入版本控制。后续 Init 补齐缺失脚本，
+  保留已有脚本内容，并为 Shell 运行脚本统一使用 LF 行尾。
 - 两种 owner 均由父流程执行同一路径的 `check`，核对实际 settings 的必需 hook、去重与 JSON 结构；
   `settings_file=null` 时工具返回明确 skipped。`check` 的严格程度按当前 Host Kit 的
   `resources.project_hooks.stale_binding_policy.check` 分档：默认 `fail` 时缺失或重复即抛

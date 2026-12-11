@@ -27,7 +27,7 @@ $ARGUMENTS
 | `/helix:config --knowledge-source-path domain-kb=/abs/path/domain-knowledge` | 设置全域知识源在本机的检出路径                           |
 | `/helix:config --reset-knowledge-source-path domain-kb`                      | 移除该全域知识源的本机路径映射                           |
 
-当前配置范围只有以上设置；模型、密钥、业务项目配置、平台服务部署不属于本入口。全域知识源的登记与版本锁定属于业务仓库文件，由 `/helix:init --knowledge-source` 与 `reference/domain-knowledge-protocol.md` 管理，本入口只维护本机路径映射。按 shell token 精确解析，URL 保留原文，不裁剪标点；未知参数、混合多项修改、`--telemetry` 与 `--scope` 不成对时先说明用法，不做部分写入。用户以自然语言提出多项设置时，先整理明确值和范围，再逐项执行并分别报告结果；失败时停止，不声称全部成功。
+统计与反馈配置范围见上表，全域知识源的本机路径映射也列在上表；模型、密钥、业务项目配置、平台服务部署不属于本入口。全域知识源的登记与版本锁定属于业务仓库文件，由 `/helix:init --knowledge-source` 与 `reference/domain-knowledge-protocol.md` 管理，本入口只维护本机路径映射。按 shell token 精确解析，URL 保留原文，不裁剪标点；未知参数、混合多项修改、`--telemetry` 与 `--scope` 不成对时先说明用法，不做部分写入。用户以自然语言提出多项设置时，先整理明确值和范围，再逐项执行并分别报告结果；失败时停止，不声称全部成功。
 
 ## 查看
 

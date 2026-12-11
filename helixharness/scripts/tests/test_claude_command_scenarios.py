@@ -22,11 +22,12 @@ import env_sandbox
 import test_workflow
 import validate_init_outputs
 import workflow
+from project_linter import git_bash
 
 PLUGIN = Path(__file__).resolve().parents[2]
 REPOSITORY = PLUGIN.parent
 COMMANDS = {"init", "propose", "apply", "archive", "bug-fix", "ut", "update", "status", "config"}
-PUBLIC_ROOTS = {".claude-plugin", ".codebuddy-plugin", ".qoder-plugin", ".codex-plugin", ".cursor-plugin", "package.json", "scripts", "hosts", "commands", "workflows", "reference", "skills", "agents", "templates"}
+PUBLIC_ROOTS = {".claude-plugin", ".codebuddy-plugin", ".qoder-plugin", ".codex-plugin", ".cursor-plugin", ".antigravity-plugin", "package.json", "scripts", "hosts", "commands", "workflows", "reference", "skills", "agents", "templates"}
 PRIVATE_PARTS = {".git", ".codex", ".claude", ".cursor", ".agents", ".aws", "output", "temp", "runtime", "sessions", "rollouts", "cache", ".cache", "__pycache__", ".pytest_cache", "node_modules", ".venv", "venv"}
 
 
@@ -45,6 +46,7 @@ class ClaudeCommandScenariosTest(unittest.TestCase):
             "CODEX_HOME": str(self.root / "codex"), "CLAUDE_CONFIG_DIR": str(self.root / "claude"),
             "HELIXHARNESS_CURSOR_HOME": str(self.root / "cursor"),
             "HELIXHARNESS_TELEMETRY_HOME": str(self.root / "telemetry"),
+            "HELIXHARNESS_WORKFLOW_HOME": str(self.root / "workflows"),
             "HELIXHARNESS_FEEDBACK_HOME": str(self.root / "feedback"),
             "HELIXHARNESS_TELEMETRY_DISABLE_SCHEDULER": "1",
             "HELIXHARNESS_BOUND_PLUGIN_ROOT": str(self.plugin),
@@ -271,6 +273,8 @@ class ClaudeCommandScenariosTest(unittest.TestCase):
                 self.assertEqual(before, self.snapshot())
 
     def test_init_merges_native_hooks_and_executes_handlers_from_project_root(self):
+        bash = git_bash()
+        self.assertIsNotNone(bash, "Claude Code shell hooks require Bash")
         for mode in ("service", "frontend"):
             with self.subTest(mode=mode):
                 repo = self.repo / mode
@@ -313,7 +317,12 @@ class ClaudeCommandScenariosTest(unittest.TestCase):
                 for group in current["hooks"]["PostToolUse"]:
                     if group["matcher"] == "Write|Edit|MultiEdit":
                         for hook in group["hooks"]:
-                            self.process(["sh", "-c", hook["command"]], repo=repo)
+                            self.assertEqual("bash", hook["shell"])
+                            self.process(
+                                [bash, "-c", hook["command"]],
+                                repo=repo,
+                                env={**self.env, "CLAUDE_PROJECT_DIR": repo.as_posix()},
+                            )
                 self.assertEqual((repo / "hook-observed.txt").read_text().splitlines(), ["invariant", "spec-sync"])
                 self.assertEqual(entry.read_bytes(), entry_before)
 
