@@ -105,18 +105,30 @@ workspace_contract_sha256: {workspace_spec_receipt}
 因此完成状态可以是 ready 或 applying，不要求把已有进度重置成全量 pending。
 已绑定当前合同且校验通过的子仓列在 `repo_results`，无需重复派发；只执行 `jobs` 中的任务。
 
-`workspace_mode: adaptive` 时子仓绑定是**条款级**的，不比较整份根 Spec 摘要。每个 job 的
-`adaptive_binding` 携带本仓引用条款的摘要与全局约束摘要，子仓 Spec 绑定：
+`workspace_mode: adaptive` 时子仓绑定是**条款级**的，且覆盖条款**内容**而不只是标识。每个 job 的
+`adaptive_binding` 携带本仓引用条款的摘要（含条款正文与验收表）和全局约束摘要，子仓 Spec 绑定：
 
 ```yaml
 execution_scope: adaptive_child
 workspace_repo: {repo_key}
 workspace_mode: adaptive
-workspace_clause_sha256: {本仓引用的 C-NN 条款摘要}
-workspace_global_sha256: {兼容/回滚、数据归属、安全、验收等全局约束摘要}
+workspace_clause_sha256: {本仓引用的 C-NN 条款内容摘要}
+workspace_global_sha256: {兼容/回滚、数据归属、安全、验收、已确认决策等全局约束摘要}
 ```
 
-只改某仓独占条款时，引用未变条款的仓无需重进 Propose 且仍可沿用有效证据；全局约束变化时影响扩大到全部仓。`workspace-plan --command propose` 只为绑定缺失、条款或全局约束摘要变化的仓生成 job。
+同一 `C-NN` 下修改承诺也会使绑定失效；只改与条款无关的说明文字不触发重绑。仅引用了内容变化条款的仓需要
+重新交接，无关仓沿用有效证据；全局约束变化时影响扩大到全部仓。`workspace-plan --command propose` 只为
+绑定缺失、条款或全局约束摘要变化的仓生成 job，`adaptive_binding_reason` 说明原因。
+
+子仓最小交接用真实入口校验：
+
+```bash
+{helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" validate-adaptive-child --feature "{feature}" --repo-path "{repo_path}"
+```
+
+它核对子仓 Spec 身份、`execution_scope: adaptive_child`、tasks 存在，以及条款级绑定与当前根 Spec 一致。
+公共 Router 能识别 `adaptive_child` 作用域（返回 `child_binding=adaptive_child`，走 Single 工作流正文做
+交接），不会因 `execution_scope is invalid` 失败，也不会让子仓误入整套 Single Apply。
 
 ## 5. Ready 门禁
 

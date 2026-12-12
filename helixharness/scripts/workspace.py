@@ -908,6 +908,7 @@ def _adaptive_propose_plan(
         completion_check = {
             "command": "validate-adaptive-child",
             "stage": "apply" if revision["started"] else "propose",
+            "repo_path": str(repo_root),
         }
         job: dict[str, Any] = {
             "arguments": arguments,
@@ -916,6 +917,7 @@ def _adaptive_propose_plan(
             "cwd": str(repo_root),
             "delegation_policy": "leaf",
             "depends_on": list(item["depends_on"]),
+            "adaptive_binding_reason": revision["reason"],
             "expected_execution_scope": "adaptive_child",
             "expected_result": {
                 "job_id": job_id,
@@ -1253,10 +1255,21 @@ def _command_record_check(root: Path, args: argparse.Namespace) -> dict[str, Any
         return adaptive.record_check(
             root, args.feature,
             ac=args.ac, repo=args.repo,
-            command=args.command, cwd=Path(str(repo["path"])),
-            environment=args.environment.split(",") if args.environment else [],
+            command=list(args.command), cwd=Path(str(repo["path"])),
+            environment=[part for part in (args.environment or "").split(",") if part.strip()],
             evidence=args.evidence,
             repositories=overview["repositories"],
+        )
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_validate_child(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    """Public entry point for the minimal adaptive child handoff check."""
+    validate_workspace_overview(root, args.feature, "propose")
+    try:
+        return adaptive.validate_adaptive_child(
+            Path(args.repo_path), args.feature, workspace_root=root
         )
     except adaptive.AdaptiveError as exc:
         raise WorkspaceError(str(exc)) from exc
@@ -1288,7 +1301,9 @@ def _command_record_review(root: Path, args: argparse.Namespace) -> dict[str, An
         return adaptive.record_review(
             root, args.feature,
             mode=args.mode, verdict=args.verdict,
-            snapshots=snapshots, reviewer=args.reviewer, risk=args.risk,
+            snapshots=snapshots, reviewer=args.reviewer,
+            reviewed_scope_sha256=args.reviewed_scope_sha256,
+            source=args.source, risk=args.risk,
         )
     except adaptive.AdaptiveError as exc:
         raise WorkspaceError(str(exc)) from exc
@@ -1418,9 +1433,10 @@ def parser() -> argparse.ArgumentParser:
     check.add_argument("--feature", required=True)
     check.add_argument("--ac", required=True)
     check.add_argument("--repo", required=True)
-    check.add_argument("--command", nargs=argparse.REMAINDER, required=True)
     check.add_argument("--environment", default="")
     check.add_argument("--evidence", default="machine")
+    check.add_argument("--command", nargs=argparse.REMAINDER, required=True,
+                       metavar="COMMAND")
     check.set_defaults(handler=_command_record_check)
 
     manual = commands.add_parser("workspace-record-manual-check")
@@ -1435,8 +1451,15 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--mode", default="independent_cross_repo")
     review.add_argument("--verdict", required=True, choices=("APPROVE", "REJECT"))
     review.add_argument("--reviewer", required=True)
+    review.add_argument("--reviewed-scope-sha256", required=True)
+    review.add_argument("--source", default="host", choices=("host", "human"))
     review.add_argument("--risk", default=None)
     review.set_defaults(handler=_command_record_review)
+
+    child = commands.add_parser("validate-adaptive-child")
+    child.add_argument("--feature", required=True)
+    child.add_argument("--repo-path", required=True)
+    child.set_defaults(handler=_command_validate_child)
 
     seal = commands.add_parser("workspace-seal-receipt")
     seal.add_argument("--feature", required=True)

@@ -11,6 +11,14 @@ class WorkflowTargetError(ValueError):
     """Raised when the execution scope is unsafe or unsupported."""
 
 
+# Declared scopes a feature spec may carry. ``adaptive_child`` is a child
+# repo bound to an adaptive Workspace at clause level: it uses the Single
+# workflow bodies for its handoff, but the root Coordinator never dispatches
+# a complete Single Apply for it. Routing must recognise the scope so a
+# child never falls through to "execution_scope is invalid".
+SCOPES = {"single", "workspace", "adaptive_child"}
+
+
 def resolve_workflow_target(
     repo_root: str | Path,
     command: str,
@@ -25,9 +33,12 @@ def resolve_workflow_target(
     if marker_present:
         if marker.is_symlink() or not marker.is_file():
             raise WorkflowTargetError("helixharness.workspace.yaml is unsafe")
-    if declared_scope not in {None, "single", "workspace"}:
+    if declared_scope not in SCOPES | {None}:
         raise WorkflowTargetError("execution_scope is invalid")
+    child_binding = declared_scope == "adaptive_child"
     scope = declared_scope or ("workspace" if marker_present else "single")
+    if scope == "adaptive_child":
+        scope = "single"
     if scope == "workspace" and not marker_present:
         raise WorkflowTargetError("workspace execution_scope requires helixharness.workspace.yaml")
     if scope == "single" and marker_present:
@@ -36,7 +47,10 @@ def resolve_workflow_target(
         raise WorkflowTargetError(
             "Workspace supports only propose, apply, and archive"
         )
-    return {
+    target: dict[str, Any] = {
         "execution_scope": scope,
         "workflow": f"workflows/{scope}/{command}.md",
     }
+    if child_binding:
+        target["child_binding"] = "adaptive_child"
+    return target

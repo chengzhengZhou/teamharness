@@ -70,8 +70,12 @@ def _feature_contract(repo: Path, feature: str) -> dict[str, Any]:
             tasks, _, _ = frontmatter(read_regular(tasks_path, 'tasks.md'), 'tasks.md')
             if tasks.get('feature') != feature:
                 raise RouterError('workflow_artifact_conflict')
-    return {'feature': feature, 'exists': True, 'status': fields.get('status'),
-            'execution_scope': target['execution_scope']}
+    contract = {'feature': feature, 'exists': True, 'status': fields.get('status'),
+                'execution_scope': target['execution_scope'],
+                'declared_scope': scope}
+    if target.get('child_binding'):
+        contract['child_binding'] = target['child_binding']
+    return contract
 
 
 def _archive_ready(
@@ -321,7 +325,9 @@ def route(repo: Path, *, command: str, feature: str | None = None,
                                'recommendation': f'/helix:{next_stage} {shlex.quote(feature)}'}
             if stage in {'apply', 'archive'} and contract['execution_scope'] == 'single':
                 read_regular(_spec_root(repo, 'active') / feature / 'tasks.md', 'tasks.md')
-        target = resolve_workflow_target(repo, stage, contract['execution_scope'])
+        target = resolve_workflow_target(
+            repo, stage, contract.get('declared_scope') or contract['execution_scope']
+        )
         if target['execution_scope'] == 'single':
             target.update(_plugin_stage(repo, feature, stage))
         workflow_arguments = [feature, *positionals]
