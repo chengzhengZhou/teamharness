@@ -1,12 +1,14 @@
 ---
-description: "Workspace Archive：逆依赖调度各仓完整 Single Single Archive，最后归档根概要设计。"
+description: "Workspace Archive：strict 逆依赖调度各仓完整 Single Archive；adaptive 按交付回执逐仓归档。两者都是根概要设计最后归档。"
 ---
 
 # Workspace Archive · Finalize
 
-仅当公共 Router 返回 `execution_scope=workspace` 时执行本工作流。各 repo 独立归档自己的三工件；Workspace 根最后只归档一份概要设计 `spec.md`。
+仅当公共 Router 返回 `execution_scope=workspace` 时执行本工作流。各 repo 独立归档自己的三工件；Workspace 根最后只归档一份概要设计 `spec.md`（adaptive 根随附 `delivery-receipt.md`）。
 
-Workspace 根不维护独立 HelixHarness Ledger；各 repo 的统计由各自完整 Single Archive 收口。根 feature 已 completed 时公共 Router 直接返回 `feature_already_archived`，不得借用单仓 `lite_archive_telemetry_recovery` 重启业务或统计。
+执行模式由根 Spec 的 `workspace_mode` 固定：`strict`（缺省）走第 1–4 节的逐仓完整 Single Archive；`adaptive` 走第 5 节的回执式归档。归档、提交、推送和发布是不同授权，不因选择 adaptive 而合并。
+
+Workspace 根不维护独立 HelixHarness Ledger；各 repo 的统计由各自完整 Single Archive 收口（adaptive 模式无子仓 Single Archive，统计以回执中记录的脱敏命令与结果摘要为准）。根 feature 已 completed 时公共 Router 直接返回 `feature_already_archived`，不得借用单仓 `lite_archive_telemetry_recovery` 重启业务或统计。
 
 第一次派发子仓前，必须完整读取并执行 `reference/workspace-repo-dispatch.md`、`reference/subagent-runtime-protocol.md` 与当前 Host Context 的 `resources.subagent_protocol`。`workspace-plan` 返回的结构化 RepoJob 是本流程的 Dispatch Contract；必须通过 Host Kit 的 `spawn_job` / `wait_job` 映射实际派发、校验 Router identity、等待原生终态并执行父级 completion check，不能把 slash-command 字符串当 shell 命令或仅展示给用户。
 
@@ -61,3 +63,18 @@ Workspace 根不维护独立 HelixHarness Ledger；各 repo 的统计由各自�
 completed 根目录仍必须只包含 `spec.md`。Workspace 根不是 Git repo 时，不伪造 commit、HEAD 或 push；如实汇总各 repo 的真实归档与交付状态即可。
 
 本流程不生成根 `tasks.md`、根 `verify-report.md`、`repo-plan.yaml` 或任何额外状态工件。根 Spec 的最终 move 与子仓 completed receipts 共同构成 Workspace Archive 的恢复事实。
+
+## 5. Adaptive 模式：按交付回执归档（v1）
+
+`workspace_mode: adaptive` 的需求归档前执行：
+
+```bash
+{helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-archive-preflight --feature "{feature}"
+```
+
+门禁要求：根 Spec 为 `implemented|completed`；交付回执已通过确定性校验（模式、仓库身份、契约条款绑定、每条必需 `AC-NN` 的真实结果、独立评审结论与快照覆盖一致）；每个子仓 `docs/specs/{active|completed}/{feature}/` 下存在身份一致的 spec 与薄回执。已 completed 的子仓只校验并跳过，不重开已归档仓。
+
+- 逐仓把 `docs/specs/active/{feature}/`（含 spec、tasks 与薄回执）移动到 `completed/`；中断重跑时独立核对已移动仓，不重复归档、不绕过仍待用户确认的交付选择，根最后收口。
+- 所有子仓完成后，把根 Spec 状态更新为 `completed`，将 `docs/specs/active/{feature}/`（spec.md 与 delivery-receipt.md）原子移动到 `completed/`，再执行 `workspace-completed-preflight`；completed 根目录必须只包含这两个文件。
+- 有影响的评审后改动必须返回 Adaptive Apply 的补验路径并更新回执后重新归档，无需翻回逐仓双轴。
+- Workspace 根不是 Git repo 时不伪造 commit、HEAD 或 push；`--commit`/`--no-commit` 与推送授权仍由各子仓按现有授权边界处理。

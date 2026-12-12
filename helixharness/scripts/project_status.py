@@ -20,6 +20,7 @@ from workspace import (
     WorkspaceError, validate_workspace_overview, workspace_archive_preflight,
     workspace_completed_preflight,
 )
+from adaptive import AdaptiveError, RECEIPT_FILENAME
 from cli_stdio import configure_utf8_stdio
 
 
@@ -68,19 +69,48 @@ def inspect_feature(repo: Path, feature: str, state: str = 'active', *,
             overview = validate_workspace_overview(
                 repo, feature, 'completed' if state == 'completed' else stage, state=state,
             )
-            children = []
-            for item in overview['repositories']:
-                child_root = Path(item['path'])
-                child_state = 'completed' if os.path.lexists(spec_root(child_root, 'completed') / feature) else 'active'
-                child = inspect_feature(child_root, feature, child_state,
-                                        expected_repo=item['repo'],
-                                        workspace_receipt=overview['spec_receipt_sha256'])
-                child['repo'] = item['repo']
-                child['depends_on'] = item['depends_on']
-                children.append(child)
-            result['repositories'] = children
-            if any(child['issues'] for child in children):
-                result['issues'].append('workspace repositories have unresolved issues; see repositories')
+            if overview.get('workspace_mode') == 'adaptive':
+                # Adaptive status: report the receipt as a diagnostic only;
+                # never start checks, repairs, or task execution from status.
+                result['workspace_mode'] = 'adaptive'
+                receipt_path = directory / RECEIPT_FILENAME
+                if os.path.lexists(receipt_path):
+                    result['adaptive_receipt'] = 'present'
+                else:
+                    result['adaptive_receipt'] = 'missing'
+                    if status in {'implemented', 'completed'}:
+                        result['issues'].append(
+                            'adaptive delivery receipt is missing; '
+                            'Apply must produce it before archive'
+                        )
+                children = []
+                for item in overview['repositories']:
+                    child_root = Path(item['path'])
+                    child_state = ('completed' if os.path.lexists(
+                        spec_root(child_root, 'completed') / feature) else 'active')
+                    child_receipt = (
+                        child_root / 'docs' / 'specs' / child_state / feature / RECEIPT_FILENAME
+                    )
+                    children.append({
+                        'repo': item['repo'],
+                        'depends_on': item['depends_on'],
+                        'thin_receipt': 'present' if os.path.lexists(child_receipt) else 'missing',
+                    })
+                result['repositories'] = children
+            else:
+                children = []
+                for item in overview['repositories']:
+                    child_root = Path(item['path'])
+                    child_state = 'completed' if os.path.lexists(spec_root(child_root, 'completed') / feature) else 'active'
+                    child = inspect_feature(child_root, feature, child_state,
+                                            expected_repo=item['repo'],
+                                            workspace_receipt=overview['spec_receipt_sha256'])
+                    child['repo'] = item['repo']
+                    child['depends_on'] = item['depends_on']
+                    children.append(child)
+                result['repositories'] = children
+                if any(child['issues'] for child in children):
+                    result['issues'].append('workspace repositories have unresolved issues; see repositories')
         else:
             tasks_path = directory / 'tasks.md'
             if status == 'planning' and not os.path.lexists(tasks_path):

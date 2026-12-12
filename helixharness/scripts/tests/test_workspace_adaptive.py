@@ -241,11 +241,13 @@ References the shared Workspace root delivery receipt.
         status_rows = status_rows or {"AC-01": "passed"}
         registry = workspace.load_registry(self.workspace)
         api, web = str(registry["api"]), str(registry["web"])
+        api_digest = adaptive.working_tree_digest(registry["api"], "cross-repo")
+        web_digest = adaptive.working_tree_digest(registry["web"], "cross-repo")
         snapshots = [
             {"repo": "api", "first_baseline": "recorded", "scope": ["C-01", "AC-01"],
-             "scope_sha256": "a" * 64},
+             "scope_sha256": api_digest},
             {"repo": "web", "first_baseline": "recorded", "scope": ["C-01", "AC-01"],
-             "scope_sha256": "b" * 64},
+             "scope_sha256": web_digest},
         ]
         digest = self._snapshot_digest(snapshots)
         checks = "\n".join(
@@ -271,8 +273,8 @@ receipt_version: 1
 
 | Repo | First Baseline | Scope | Scope SHA256 |
 |---|---|---|---|
-| api | recorded | C-01, AC-01 | {'a' * 64} |
-| web | recorded | C-01, AC-01 | {'b' * 64} |
+| api | recorded | C-01, AC-01 | {api_digest} |
+| web | recorded | C-01, AC-01 | {web_digest} |
 
 ## Verification
 
@@ -657,6 +659,318 @@ receipt_version: 1
             self.assertEqual(
                 "/helix:apply cross-repo", job["command"]
             )
+
+    # ---------- stage 3: local amendment and recovery ----------
+
+    def _prepare_receipt_feature(self) -> None:
+        self._write_overview(status="implemented")
+        for repo in ("api", "web"):
+            self._write_repo_feature(repo)
+        self._write_delivery_receipt()
+
+    def test_amendment_appends_revision_and_rebinds_evidence(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        original = receipt_path.read_text(encoding="utf-8")
+        prior = workflow.artifact_receipt(original)
+
+        # A confirmed clause change: swap AC-01 command to a re-run check.
+        updated = original.replace("| AC-01 | passed | pytest -q | CI |",
+                                   "| AC-01 | passed | pytest -q -k contract | CI |")
+        result = adaptive.amend_adaptive_receipt(
+            self.workspace,
+            "cross-repo",
+            updated_receipt=updated,
+            expected_prior_sha256=prior,
+            reason="Confirmed AC-01 evidence rebind",
+            affected=["AC-01"],
+        )
+
+        self.assertEqual(1, result["receipt_revision"])
+        self.assertEqual("RV-01", result["revision"])
+        amended = receipt_path.read_text(encoding="utf-8")
+        self.assertIn("## Receipt Revisions", amended)
+        self.assertIn("RV-01", amended)
+        self.assertIn(prior, amended)
+        # Revalidation against the amended receipt still passes.
+        plan = workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+        self.assertEqual(1, plan["delivery_receipt"]["receipt_version"])
+        revisions = adaptive.receipt_revisions(amended)
+        self.assertEqual(1, len(revisions))
+        self.assertEqual(["AC-01"], revisions[0]["affected"])
+
+    def test_stale_amendment_attempt_is_rejected_not_overwritten(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        original = receipt_path.read_text(encoding="utf-8")
+        prior = workflow.artifact_receipt(original)
+
+        # A newer amendment lands first.
+        adaptive.amend_adaptive_receipt(
+            self.workspace,
+            "cross-repo",
+            updated_receipt=original.replace("pytest -q", "pytest -q --first"),
+            expected_prior_sha256=prior,
+            reason="First amendment",
+            affected=["AC-01"],
+        )
+        newer = receipt_path.read_text(encoding="utf-8")
+        self.assertIn("RV-01", newer)
+
+        # The stale attempt (still expecting the original digest) is rejected.
+        with self.assertRaisesRegex(adaptive.AdaptiveError, "changed since"):
+            adaptive.amend_adaptive_receipt(
+                self.workspace,
+                "cross-repo",
+                updated_receipt=original,
+                expected_prior_sha256=prior,
+                reason="Stale attempt",
+                affected=["AC-01"],
+            )
+        # The newer receipt is untouched.
+        self.assertEqual(newer, receipt_path.read_text(encoding="utf-8"))
+
+    def test_amendment_rejects_invalid_scope_and_reason(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        original = receipt_path.read_text(encoding="utf-8")
+        prior = workflow.artifact_receipt(original)
+
+        with self.assertRaisesRegex(adaptive.AdaptiveError, "affected"):
+            adaptive.amend_adaptive_receipt(
+                self.workspace, "cross-repo",
+                updated_receipt=original, expected_prior_sha256=prior,
+                reason="r", affected=[],
+            )
+        with self.assertRaisesRegex(adaptive.AdaptiveError, "affected"):
+            adaptive.amend_adaptive_receipt(
+                self.workspace, "cross-repo",
+                updated_receipt=original, expected_prior_sha256=prior,
+                reason="r", affected=["X-99"],
+            )
+        with self.assertRaisesRegex(adaptive.AdaptiveError, "reason"):
+            adaptive.amend_adaptive_receipt(
+                self.workspace, "cross-repo",
+                updated_receipt=original, expected_prior_sha256=prior,
+                reason="  ", affected=["AC-01"],
+            )
+
+    def test_amendment_revisions_must_stay_contiguous(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        original = receipt_path.read_text(encoding="utf-8")
+        tampered = original + (
+            "\n## Receipt Revisions\n\n"
+            "| Revision | Reason | Affected | Prior Receipt SHA256 |\n"
+            "|---|---|---|---|\n"
+            f"| RV-05 | gap | AC-01 | {'c' * 64} |\n"
+        )
+        with self.assertRaisesRegex(adaptive.AdaptiveError, "contiguous"):
+            adaptive.receipt_revisions(tampered)
+
+    def test_post_check_code_drift_marks_snapshots_stale(self) -> None:
+        self._prepare_receipt_feature()
+        # Bind the receipt snapshots to the CURRENT worktree digests.
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        text = receipt_path.read_text(encoding="utf-8")
+        registry = workspace.load_registry(self.workspace)
+        for repo in ("api", "web"):
+            digest = adaptive.working_tree_digest(registry[repo], "cross-repo")
+            marker = "a" * 64 if repo == "api" else "b" * 64
+            text = text.replace(marker, digest)
+        receipt_path.write_text(text, encoding="utf-8")
+
+        plan = workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+        self.assertTrue(plan["ready"])
+        self.assertEqual([], plan["stale_snapshot_repos"])
+        self.assertEqual("current", plan["repo_results"]["api"]["snapshot"])
+
+        # A code change after the checks ran makes the recorded evidence stale.
+        (self.workspace / "api/late-change.py").write_text(
+            "print('changed after checks')\n", encoding="utf-8"
+        )
+        drifted = workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+        self.assertFalse(drifted["ready"])
+        self.assertEqual(["api"], drifted["stale_snapshot_repos"])
+        self.assertEqual("stale", drifted["repo_results"]["api"]["snapshot"])
+        self.assertEqual("current", drifted["repo_results"]["web"]["snapshot"])
+
+    def test_amendment_cli_rejects_strict_features(self) -> None:
+        self._write_overview(status="implemented", mode="strict")
+        args = workspace.parser().parse_args([
+            "--workspace-root", str(self.workspace), "workspace-amend-receipt",
+            "--feature", "cross-repo", "--updated-receipt", "missing.md",
+            "--expected-receipt-sha256", "0" * 64,
+            "--reason", "x", "--affected", "AC-01",
+        ])
+        with self.assertRaisesRegex(workspace.WorkspaceError, "adaptive mode"):
+            args.handler(self.workspace, args)
+
+    def test_amendment_cli_round_trip(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        original = receipt_path.read_text(encoding="utf-8")
+        prior = workflow.artifact_receipt(original)
+        updated_path = self.workspace / "updated-receipt.md"
+        updated_path.write_text(
+            original.replace("pytest -q", "pytest -q --rebound"),
+            encoding="utf-8",
+        )
+        args = workspace.parser().parse_args([
+            "--workspace-root", str(self.workspace), "workspace-amend-receipt",
+            "--feature", "cross-repo",
+            "--updated-receipt", str(updated_path),
+            "--expected-receipt-sha256", prior,
+            "--reason", "CLI rebound", "--affected", "C-01, AC-01",
+        ])
+        result = args.handler(self.workspace, args)
+        self.assertEqual("RV-01", result["revision"])
+        self.assertIn("RV-01", receipt_path.read_text(encoding="utf-8"))
+
+    # ---------- stage 3: focused re-reviews ----------
+
+    def test_focused_rereview_approve_keeps_receipt_ready(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        text = receipt_path.read_text(encoding="utf-8")
+        digest_line = [ln for ln in text.splitlines() if "independent_cross_repo" in ln][0]
+        digest = digest_line.split("|")[-2].strip()
+        text += (
+            "\n## Focused Re-reviews\n\n"
+            "| Risk | Verdict | Independent | Scope SHA256 |\n"
+            "|---|---|---|---|\n"
+            f"| permission propagation | APPROVE | true | {digest} |\n"
+        )
+        receipt_path.write_text(text, encoding="utf-8")
+
+        result = workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+
+        self.assertTrue(result["ready"])
+        focused = result["delivery_receipt"]["focused_rereviews"]
+        self.assertEqual(1, len(focused))
+        self.assertEqual("permission propagation", focused[0]["risk"])
+
+    def test_focused_rereview_reject_blocks_receipt(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        text = receipt_path.read_text(encoding="utf-8")
+        digest_line = [ln for ln in text.splitlines() if "independent_cross_repo" in ln][0]
+        digest = digest_line.split("|")[-2].strip()
+        text += (
+            "\n## Focused Re-reviews\n\n"
+            "| Risk | Verdict | Independent | Scope SHA256 |\n"
+            "|---|---|---|---|\n"
+            f"| migration rollback | REJECT | true | {digest} |\n"
+        )
+        receipt_path.write_text(text, encoding="utf-8")
+
+        result = workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+
+        self.assertFalse(result["ready"])
+
+    def test_focused_rereview_must_be_independent_and_cover_snapshot(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        text = receipt_path.read_text(encoding="utf-8")
+        digest_line = [ln for ln in text.splitlines() if "independent_cross_repo" in ln][0]
+        digest = digest_line.split("|")[-2].strip()
+        text += (
+            "\n## Focused Re-reviews\n\n"
+            "| Risk | Verdict | Independent | Scope SHA256 |\n"
+            "|---|---|---|---|\n"
+            f"| core state machine | APPROVE | false | {digest} |\n"
+        )
+        receipt_path.write_text(text, encoding="utf-8")
+        with self.assertRaisesRegex(workspace.WorkspaceError, "independent"):
+            workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+
+        text = receipt_path.read_text(encoding="utf-8").replace(
+            "| APPROVE | false |", "| APPROVE | true |"
+        ).replace(digest, "0" * 64)
+        receipt_path.write_text(text, encoding="utf-8")
+        with self.assertRaisesRegex(workspace.WorkspaceError, "cover"):
+            workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+
+    # ---------- stage 3: exclusive resource guard ----------
+
+    def test_disjoint_exclusive_resources_stay_valid(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        text = receipt_path.read_text(encoding="utf-8")
+        text += (
+            "\n## Repo Resources\n\n"
+            "| Repo | Kind | Resource |\n"
+            "|---|---|---|\n"
+            "| api | exclusive | openapi-generated-client |\n"
+            "| web | exclusive | web-e2e-env |\n"
+        )
+        receipt_path.write_text(text, encoding="utf-8")
+
+        result = workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+
+        self.assertTrue(result["ready"])
+        self.assertEqual(2, len(result["delivery_receipt"]["declared_resources"]))
+
+    def test_shared_exclusive_resource_between_write_repos_rejected(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        text = receipt_path.read_text(encoding="utf-8")
+        text += (
+            "\n## Repo Resources\n\n"
+            "| Repo | Kind | Resource |\n"
+            "|---|---|---|\n"
+            "| api | exclusive | pnpm-lock.yaml |\n"
+            "| web | exclusive | pnpm-lock.yaml |\n"
+        )
+        receipt_path.write_text(text, encoding="utf-8")
+
+        with self.assertRaisesRegex(workspace.WorkspaceError, "exclusive resource"):
+            workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+
+    def test_resource_table_rejects_unknown_repo_and_kind(self) -> None:
+        self._prepare_receipt_feature()
+        receipt_path = (
+            self.workspace / "docs/specs/active/cross-repo/delivery-receipt.md"
+        )
+        text = receipt_path.read_text(encoding="utf-8")
+        text += (
+            "\n## Repo Resources\n\n"
+            "| Repo | Kind | Resource |\n"
+            "|---|---|---|\n"
+            "| ghost | exclusive | x |\n"
+        )
+        receipt_path.write_text(text, encoding="utf-8")
+        with self.assertRaisesRegex(workspace.WorkspaceError, "unknown"):
+            workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
+
+        text = receipt_path.read_text(encoding="utf-8").replace(
+            "| ghost | exclusive |", "| api | shared |"
+        )
+        receipt_path.write_text(text, encoding="utf-8")
+        with self.assertRaisesRegex(workspace.WorkspaceError, "resource kind"):
+            workspace.workspace_execution_plan(self.workspace, "cross-repo", "apply")
 
 
 if __name__ == "__main__":

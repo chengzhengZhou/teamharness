@@ -14,6 +14,7 @@ from typing import Any
 from workflow import ReviewScopeDrift, WorkflowError, archive_preflight, feature_name, frontmatter, read_regular
 from workflow_target import WorkflowTargetError, resolve_workflow_target
 from workspace import WorkspaceError, workspace_archive_preflight, workspace_revision_context
+from adaptive import AdaptiveError, workspace_mode
 from cli_stdio import configure_utf8_stdio
 
 PUBLIC_COMMANDS = ('propose', 'apply', 'archive', 'bug-fix')
@@ -229,6 +230,10 @@ def route(repo: Path, *, command: str, feature: str | None = None,
         contract = _feature_contract(repo, feature)
         status = contract['status']
         base.update(status=status)
+        if contract['execution_scope'] == 'workspace' and contract['exists']:
+            fields, _, _ = frontmatter(read_regular(
+                _spec_root(repo, 'active') / feature / 'spec.md', 'spec.md'), 'spec.md')
+            base.update(workspace_mode=workspace_mode(fields))
         if revise:
             if not contract['exists']:
                 raise RouterError('feature_not_found')
@@ -294,7 +299,8 @@ def route(repo: Path, *, command: str, feature: str | None = None,
         return 0, {**base, **target, 'action': 'load_workflow', 'stage': stage,
                    'reason': 'loop_orchestrated' if loop else 'workflow_resolved',
                    'workflow_arguments': shlex.join(workflow_arguments)}
-    except (ValueError, KeyError, TypeError, WorkflowError, WorkspaceError, WorkflowTargetError, OSError) as exc:
+    except (ValueError, KeyError, TypeError, WorkflowError, WorkspaceError,
+            WorkflowTargetError, AdaptiveError, OSError) as exc:
         return 2, {**base, 'action': 'blocked', 'reason': str(exc)}
 
 

@@ -55,7 +55,10 @@ feature: {feature}
 status: planning
 execution_scope: workspace
 testing_seam_confirmed: true
+workspace_mode: {strict|adaptive}
 ```
+
+`workspace_mode` 在此固定且不可更改：老需求缺省该字段按 `strict` 解释；未知值由校验器显式拒绝。`adaptive` 目前仅在用户显式选择时启用（试点期）；模式与回执版本不随会话、模型、宿主或后续配置变化。选择 `adaptive` 时在同一决策中向用户说明其执行语义（主 Agent 跨仓实现、按证据验证、一次独立跨仓评审），并确认没有任何子仓存在需要保留的冻结单仓插件流程——存在时选择 `strict` 并说明原因。
 
 概要设计是跨仓静态合同，也是 Coordinator 的唯一静态调度输入。它必须包含技术架构 Mermaid 图、端到端 Mermaid 时序图、Repo 责任与依赖矩阵、稳定的 `C-NN` 跨仓契约、数据/状态归属、兼容/发布/回滚、稳定性/安全/可观测性、跨仓验收标准和逐仓 Repo Handoff。不得把运行状态、临时 receipt 或任务完成度写成第二份根工件。
 

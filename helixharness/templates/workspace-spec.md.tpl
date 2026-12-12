@@ -3,6 +3,7 @@ feature: {feature-name}
 execution_scope: workspace
 status: planning
 testing_seam_confirmed: true
+workspace_mode: {strict|adaptive}
 ---
 
 # {feature-name} — Workspace 跨仓概要设计
