@@ -13,7 +13,10 @@ from typing import Any
 
 from workflow import ReviewScopeDrift, WorkflowError, archive_preflight, feature_name, frontmatter, read_regular
 from workflow_target import WorkflowTargetError, resolve_workflow_target
-from workspace import WorkspaceError, workspace_archive_preflight, workspace_revision_context
+from workspace import (
+    WorkspaceError, adaptive_child_handoff_context, workspace_archive_preflight,
+    workspace_revision_context,
+)
 import adaptive
 from adaptive import AdaptiveError, workspace_mode
 from cli_stdio import configure_utf8_stdio
@@ -76,6 +79,20 @@ def _feature_contract(repo: Path, feature: str) -> dict[str, Any]:
     if target.get('child_binding'):
         contract['child_binding'] = target['child_binding']
     return contract
+
+
+def _adaptive_child_recommendation(
+    base: dict[str, Any], *, commit_option: str | None = None
+) -> dict[str, Any]:
+    command = 'propose' if base['command'] == 'bug-fix' else base['command']
+    args = [base['feature']]
+    if base['loop_requested']:
+        args.append('--loop')
+    if commit_option is not None:
+        args.append(commit_option)
+    return {**base, 'action': 'recommend_command', 'execution_scope': 'single',
+            'child_binding': 'adaptive_child', 'reason': 'adaptive_child_requires_workspace',
+            'recommendation': f'在 Workspace 根运行 /helix:{command} {shlex.join(args)}'}
 
 
 def _archive_ready(
@@ -230,7 +247,22 @@ def route(repo: Path, *, command: str, feature: str | None = None,
         if command == 'archive' and positionals:
             raise RouterError('archive_arguments_not_supported')
         base.update(feature=feature, loop_requested=loop)
-        if os.path.lexists(_spec_root(repo, 'completed') / feature):
+        completed = _spec_root(repo, 'completed') / feature
+        if os.path.lexists(completed):
+            completed_spec = completed / 'spec.md'
+            if (not completed.is_symlink() and not completed_spec.is_symlink()
+                    and completed_spec.is_file()):
+                try:
+                    fields, _, _ = frontmatter(read_regular(completed_spec, 'spec.md'), 'spec.md')
+                except WorkflowError:
+                    fields = {}
+                if fields.get('execution_scope') == 'adaptive_child':
+                    if (fields.get('feature') != feature
+                            or os.path.lexists(_spec_root(repo, 'active') / feature)):
+                        raise RouterError('workflow_artifact_conflict')
+                    return 0, _adaptive_child_recommendation(
+                        {**base, 'status': fields.get('status')}, commit_option=commit_option
+                    )
             if command == 'archive':
                 from workflow_plugins.runtime import post_archive_slot
                 from workflow_plugins.storage import feature_state, private_root, safe_path
@@ -248,6 +280,18 @@ def route(repo: Path, *, command: str, feature: str | None = None,
             fields, _, _ = frontmatter(read_regular(
                 _spec_root(repo, 'active') / feature / 'spec.md', 'spec.md'), 'spec.md')
             base.update(workspace_mode=workspace_mode(fields))
+        if (command == 'propose' and len(positionals) == 1
+                and not os.path.lexists(repo / 'helixharness.workspace.yaml')):
+            handoff = adaptive_child_handoff_context(repo, feature, positionals[0])
+            if handoff is not None:
+                if revise or loop:
+                    return 0, _adaptive_child_recommendation(base)
+                target = resolve_workflow_target(repo, 'propose', 'adaptive_child')
+                return 0, {**base, **target, 'action': 'load_workflow', 'stage': 'propose',
+                           'reason': 'adaptive_child_handoff', 'adaptive_handoff': handoff,
+                           'workflow_arguments': shlex.join([feature, handoff['source']])}
+        if contract.get('child_binding') == 'adaptive_child':
+            return 0, _adaptive_child_recommendation(base, commit_option=commit_option)
         if revise:
             if not contract['exists']:
                 raise RouterError('feature_not_found')
@@ -292,7 +336,7 @@ def route(repo: Path, *, command: str, feature: str | None = None,
                 contract['execution_scope'] == 'workspace'
                 and base.get('workspace_mode') == 'adaptive'
             )
-            if adaptive_mode:
+            if adaptive_mode and status != 'planning':
                 phase = _adaptive_phase(repo, feature)
                 base['delivery_phase'] = phase
                 if phase in {adaptive.NEEDS_APPLY, adaptive.NEEDS_REVALIDATION}:

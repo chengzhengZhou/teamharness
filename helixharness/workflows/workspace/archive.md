@@ -81,7 +81,7 @@ completed 根目录仍必须只包含 `spec.md`。Workspace 根不是 Git repo �
 
 **区分三件事，不用目录存在当完成信号：** 工件已移动（`workspace-child-archived`）、交付选项已处理（`workspace-delivery-choice`）、根可移动（`root_movable=true`）。
 
-逐仓流程：把 `docs/specs/active/{feature}/` 原子移动到 `completed/`，然后立即登记。登记同时冻结该仓当时的内容快照摘要：
+逐仓流程：先重跑归档预检并以它返回的当前根回执为准，再把 `docs/specs/active/{feature}/` 原子移动到 `completed/` 并立即登记。登记核对薄回执与本仓已经封存的快照，不把移动时的新内容当作已批准内容。若中断在移动和登记之间，且该仓的 `archive_recoverable=true`，则跳过移动，仅续跑下列登记命令；不满足恢复条件时不得强行登记：
 
 ```bash
 {helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-child-archived --feature "{feature}" --repo "{repo}" --receipt-sha256 "{root_receipt_sha256}"
@@ -97,9 +97,16 @@ completed 根目录仍必须只包含 `spec.md`。Workspace 根不是 Git repo �
 
 - 未归档子仓校验 Spec 身份与薄回执绑定**当前**根回执。
 - **已归档子仓校验归档当时绑定的冻结回执**（`archive.json` 记录的 `root_receipt_sha256`），不与当前根回执比较。兄弟仓补验并重新封存后，其历史仍然有效，流程不会卡住。
-- 薄回执缺失、仓库身份错误、工件已移动但从未登记、主审或专项 `REJECT` 均不通过。
-- 中断重跑时独立核对已移动且已登记的仓并跳过，不重复归档、不绕过仍待用户确认的交付选择；未登记的移动不视为完成。
-- 已归档仓自身内容在归档后变化时，判定明确阻断并要求处置（`cannot reuse frozen evidence`），不自动重开或改写历史。
-- 根 Spec 已是 `completed` 而目录仍在 `active` 时，从根移动处继续：直接执行下方的原子移动，不退回 Apply，也不重复移动子仓。
+- 薄回执缺失、仓库身份错误或最新主审／专项 `REJECT` 均不通过。工件已移动但未登记，只有 `archive_recoverable=true` 时可以补登记，不能算作已完成。
+- 中断重跑时独立核对已移动且已登记的仓并跳过，不重复归档、不绕过仍待用户确认的交付选择。
+- 已归档仓业务内容变化时明确阻断，不重开或改写历史；只提交该 feature 的归档工件且业务内容未变，不应阻断根收口。封存后若还需提交业务代码，先返回 Apply 处理提交及重新验证，不得一边归档一边更新业务 `HEAD`。
+- 根目录尚未移动时，即使所有子仓已移动并已答交付选择，当前快照的更新失败或 `REJECT` 仍阻断根收口。根 Spec 已写 `completed` 但目录仍在 `active` 时，重读预检：仅在 `root_movable=true` 时恢复根移动，否则补验，不重复移动子仓。
 
-所有子仓 `completed` 且交付选择已答、`root_movable=true` 后，把根 Spec 状态更新为 `completed`，将 `docs/specs/active/{feature}/`（spec.md 与 delivery-receipt.md）原子移动到 `completed/`，再执行 `workspace-completed-preflight`。该预检尊重内层判定：回执证据无效时根归档失败，不返回 `ready=true`。completed 根目录必须只包含这两个文件。Workspace 根不是 Git repo 时不伪造 commit、HEAD 或 push；`--commit`/`--no-commit` 与推送授权仍按各仓现有授权边界处理。
+所有子仓 `completed` 且交付选择已答后，使用受控命令最后归档根目录；不要在命令外手工改根状态或移动目录。归档命令在交付账本锁内重新判定最新证据、设定状态、移动目录并登记收口事实。若过程中断，重跑同一命令。
+
+```bash
+{helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-finalize-archive --feature "{feature}"
+{helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-completed-preflight --feature "{feature}"
+```
+
+根归档校验通过且写者已经结束后，用相同写者身份执行 `workspace-release-writer --feature "{feature}"`；不能代替另一位仍在工作的写者确认释放。completed 根目录只包含 `spec.md`、`delivery-receipt.md`。Workspace 根不是 Git repo 时不伪造 commit、HEAD 或 push；`--commit`/`--no-commit` 与推送授权仍按各仓现有授权边界处理。

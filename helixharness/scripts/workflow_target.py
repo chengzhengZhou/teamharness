@@ -12,10 +12,9 @@ class WorkflowTargetError(ValueError):
 
 
 # Declared scopes a feature spec may carry. ``adaptive_child`` is a child
-# repo bound to an adaptive Workspace at clause level: it uses the Single
-# workflow bodies for its handoff, but the root Coordinator never dispatches
-# a complete Single Apply for it. Routing must recognise the scope so a
-# child never falls through to "execution_scope is invalid".
+# repo bound to an adaptive Workspace at clause level: only the minimal
+# handoff branch of Single Propose may run locally. Apply and Archive are
+# owned by the root Workspace.
 SCOPES = {"single", "workspace", "adaptive_child"}
 
 
@@ -47,6 +46,8 @@ def resolve_workflow_target(
         raise WorkflowTargetError(
             "Workspace supports only propose, apply, and archive"
         )
+    if child_binding and command != "propose":
+        raise WorkflowTargetError("adaptive child lifecycle is owned by its Workspace root")
     target: dict[str, Any] = {
         "execution_scope": scope,
         "workflow": f"workflows/{scope}/{command}.md",

@@ -8,6 +8,19 @@ description: "Single Propose：用完整需求决策树收敛需求，生成需�
 
 Spec/Tasks 不绑定具体 Agent 入口，Apply 开始前可由任意兼容入口继续。Apply 开始后，为了区分执行前已有改动与本需求改动，后续 Apply/Archive 必须在同一工作区继续；新 clone 或新 checkout 缺少该本地基线，不得猜测恢复。
 
+## Adaptive 子仓最小交接
+
+仅当 Router 返回 `child_binding=adaptive_child` 和 `adaptive_handoff` 时执行本节，不进入下文的 Single Propose、统计、插件、Repair 或 Apply。以下路径、仓身份、权限和摘要全部取自 Router 返回值，不由子 Agent 重算或替换：
+
+1. 从 `adaptive_handoff.source` 读取根 Spec，仅消费 `repo` 对应的 Repo Handoff、`contract_refs`、相关验收与全局约束。写入限于 `repo_path` 下 `docs/specs/active/{feature}/` 的 `spec.md`、`tasks.md`；`mode=read` 不得改业务代码。根契约有缺口时返回 `needs_input` 给 Coordinator，不自行扩大范围。
+2. 首次交接生成最小 Spec 和 Tasks。两者 frontmatter 都写 `feature`，初始 `status: ready`。Spec 另外写 `execution_scope: adaptive_child`、`workspace_mode: adaptive`、`testing_seam_confirmed: true`（沿用已确认的根契约）、`workspace_repo`、`workspace_clause_sha256` 和 `workspace_global_sha256`，后两者分别使用 `clause_sha256`、`global_sha256`。正文只记录本仓承诺、验收与可执行任务。
+3. 已有交接且 `required=false` 时不修改。批准修订且 `required=true` 时，只更新受影响的承诺和摘要；保留原任务 ID、历史完成状态和首次基线，追加本次需实施或补验的任务。已开始 Apply 的子仓改动后转为 `applying`，不得重置已有进度或重开已归档子仓。
+4. 执行独立完成校验，然后向 Coordinator 返回产物和终态，不继续子仓 `--loop`：
+
+```bash
+{helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{adaptive_handoff.workspace_root}" validate-adaptive-child --feature "{feature}" --repo-path "{adaptive_handoff.repo_path}"
+```
+
 ## 单仓前置检查
 
 本工作流只接受 Router 返回的 `execution_scope=single`。若返回 `workspace`，加载 `workflows/workspace/propose.md`；若 scope 与当前目录的 `helixharness.workspace.yaml` 标记冲突，输出 `BLOCKED:lite_execution_scope_conflict`。这里不承载 Workspace 的编排、工件或调度逻辑。

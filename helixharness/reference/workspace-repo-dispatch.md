@@ -17,6 +17,7 @@ Single 命令。它只负责跨仓派发，不复制 Propose、Apply 或 Archive
 | `depends_on` | 必须先成功的 repo key |
 | `expected_execution_scope` | 固定为 `single` |
 | `expected_workflow` | Router 唯一允许加载的 Single 正文 |
+| `child_binding` / `adaptive_binding` | 仅 Adaptive Propose job 提供；校验 Router 的 `child_binding=adaptive_child` 与 `adaptive_handoff` 中的仓、源和绑定摘要，不将绑定类型当作 `execution_scope` |
 | `completion_check` | 父 Coordinator 独立执行的确定性完成校验 |
 | `prompt_source` | 子任务必须完整读取的公共 command 合同 |
 | `read_scope` / `write_scope` / `forbidden_scope` | 当前 job 的显式读写所有权边界 |
@@ -43,9 +44,9 @@ Propose --loop 时是 `loop`，用户直接执行 Workspace 公共命令时是 `
    command，包括 Runtime preflight、Router 和正文消费规则；不得把 `command` 当 shell
    文本运行。
 3. Router 必须返回 `action=load_workflow`、`execution_scope` 等于
-   `expected_execution_scope`、`workflow` 等于 `expected_workflow`。任何不一致都返回
+   `expected_execution_scope`、`workflow` 等于 `expected_workflow`。Adaptive Propose 还要求 `child_binding` 与 `adaptive_handoff` 匹配本 job。任何不一致都返回
    `BLOCKED:workspace_child_route_mismatch`，不得改读另一套正文。
-4. 完整执行 Router 选中的 Single 正文。子任务不得内联 Workspace 正文，也不得由
+4. 执行 Router 选中的 Single 正文。Adaptive Propose 只执行其中的最小交接分支，按该 job 的 `completion_check` 结束，不再进入 strict 或继续 `--loop`。子任务不得内联 Workspace 正文，也不得由
    根 Coordinator 代写 repo-local Spec、Tasks、Verify Report、baseline 或状态机。
    Propose 返回 `workspace_revision.required=true` 时，执行 Single Propose 的受控修订分支，
    不通过手工改 status、清空 state 或另调完整 bug-fix 达成路由。该 job 的完成校验以

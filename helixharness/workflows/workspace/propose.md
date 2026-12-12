@@ -70,7 +70,7 @@ workspace_mode: {strict|adaptive}
 {helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-validate --feature "{feature}" --stage propose
 ```
 
-## 4. 调度各仓完整 Single Propose
+## 4. 调度子仓 Propose：strict 完整执行，adaptive 最小交接
 
 执行：
 
@@ -78,7 +78,9 @@ workspace_mode: {strict|adaptive}
 {helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-plan --feature "{feature}" --command propose
 ```
 
-按返回的拓扑批次调度。每个 job 明确返回 RepoJob identity、ownership、依赖、`arguments`、`command`、预期 Single workflow、completion check、`source` 与 `workspace_contract_sha256`：`source` 是 Workspace 根概要设计的绝对路径，公共调用必须等价于 `/helix:propose {feature} {source}`，不能省略 requirement。严格按 RepoJob Dispatch Contract 在 registry repo path 执行该完整公共命令；不能直接调用内部生成函数，也不能由 Workspace 根代写一套“简化版子仓工件”。子仓 Router 因不存在 Workspace marker，必须进入 `workflows/single/propose.md`。
+按返回的拓扑批次调度。下方完整 Single Propose 与 Repair 合同仅用于 `strict`；`adaptive` 直接使用本节末尾的最小交接合同。
+
+Strict job 明确返回 RepoJob identity、ownership、依赖、`arguments`、`command`、预期 Single workflow、completion check、`source` 与 `workspace_contract_sha256`：`source` 是 Workspace 根概要设计的绝对路径，公共调用必须等价于 `/helix:propose {feature} {source}`，不能省略 requirement。严格按 RepoJob Dispatch Contract 在 registry repo path 执行该完整公共命令；不能直接调用内部生成函数，也不能由 Workspace 根代写一套“简化版子仓工件”。子仓 Router 因不存在 Workspace marker，必须进入 `workflows/single/propose.md`。
 
 父 Coordinator 负责统一承接用户交互，并把 job 中的 Repo key、Mode、Workspace contract receipt 及概要设计里的对应 Repo Handoff 作为受控 execution context 传入子仓。每个子仓仍通过完整 Single Propose 生成并拥有自己的 `spec.md`、`tasks.md`，其中 Spec 除 Single 字段外必须绑定：
 
@@ -117,8 +119,8 @@ workspace_global_sha256: {兼容/回滚、数据归属、安全、验收、已�
 ```
 
 同一 `C-NN` 下修改承诺也会使绑定失效；只改与条款无关的说明文字不触发重绑。仅引用了内容变化条款的仓需要
-重新交接，无关仓沿用有效证据；全局约束变化时影响扩大到全部仓。`workspace-plan --command propose` 只为
-绑定缺失、条款或全局约束摘要变化的仓生成 job，`adaptive_binding_reason` 说明原因。
+重新交接，无关仓保留本地交接；全局约束变化时影响扩大到全部仓。`workspace-plan --command propose` 只为
+绑定缺失、条款或全局约束摘要变化的仓生成 job，`adaptive_binding_reason` 说明原因。根交付证据是否需要重取由 Adaptive Apply 按契约和检查计划版本判定。
 
 子仓最小交接用真实入口校验：
 

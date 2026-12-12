@@ -20,6 +20,8 @@ success from the absence of an exception.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -27,7 +29,8 @@ import re
 import shlex
 import stat
 import subprocess
-from contextlib import contextmanager
+import tempfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator
 
@@ -57,7 +60,8 @@ except ImportError:  # pragma: no cover
     )
 
 WORKSPACE_MODES = ("strict", "adaptive")
-ADAPTIVE_RECEIPT_VERSION = 2
+ADAPTIVE_RECEIPT_VERSION = 3
+_LEGACY_RECEIPT_VERSION = 2
 RECEIPT_FILENAME = "delivery-receipt.md"
 
 # Artifacts allowed inside an adaptive root feature directory. The receipt is
@@ -81,6 +85,7 @@ _CHECK_ID = re.compile(r"K-[0-9]+")
 _REVIEW_ID = re.compile(r"R-[0-9]+")
 _REVISION_ID = re.compile(r"RV-[0-9]+")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+_REPO_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 REVIEW_VERDICTS = ("APPROVE", "REJECT")
 CHECK_STATUS = ("passed", "failed", "not-run", "blocked")
@@ -152,8 +157,15 @@ def _parse_list(value: str, *, pattern: re.Pattern[str], label: str) -> list[str
 
 def receipt_contract_refs(spec_text: str) -> tuple[set[str], set[str]]:
     """Collect the stable contract and acceptance IDs confirmed in the root spec."""
-    contracts = set(_CONTRACT_ID.findall(spec_text))
-    acceptances = set(_AC_ID.findall(spec_text))
+    clause_ids = re.findall(r"(?m)^#{3,}[ \t]+(C-[0-9]+)\b", spec_text)
+    contracts = set(clause_ids)
+    if len(clause_ids) != len(contracts):
+        raise AdaptiveError("root Spec contract IDs are duplicated")
+    _, rows = _acceptance_table(spec_text)
+    ids = [row["ac"] for row in rows]
+    if len(ids) != len(set(ids)) or any(not _AC_ID.fullmatch(identifier) for identifier in ids):
+        raise AdaptiveError("root Spec acceptance IDs are invalid or duplicated")
+    acceptances = set(ids)
     if not contracts or not acceptances:
         raise AdaptiveError(
             "workspace spec.md has no cross-repo contract or acceptance IDs"
@@ -186,7 +198,7 @@ def spec_clauses(spec_text: str) -> dict[str, dict[str, Any]]:
         clauses[clause] = {
             "repos": sorted(owners[clause]),
             "text": _clause_text(spec_text, clause),
-            "acceptances": _acceptance_text(spec_text),
+            "acceptances": _clause_acceptances(spec_text, clause, owners[clause]),
         }
     return clauses
 
@@ -200,18 +212,22 @@ def _clause_text(spec_text: str, clause: str) -> str:
     return match.group(0).strip() if match else ""
 
 
-def _acceptance_text(spec_text: str) -> str:
-    """The acceptance table: criterion text binds every repo it names."""
-    try:
-        _, rows = markdown_table_rows(
-            spec_text,
-            label="workspace spec.md",
-            table_name="acceptance",
-            required_header={"ac"},
-        )
-    except WorkflowError:
-        return ""
-    return json.dumps(rows, ensure_ascii=False, sort_keys=True)
+def _acceptance_table(spec_text: str) -> tuple[dict[str, int], list[dict[str, str]]]:
+    return markdown_table_rows(spec_text, label="workspace spec.md", table_name="acceptance", required_header={"ac"})
+
+
+def _clause_acceptances(spec_text: str, clause: str, owners: set[str]) -> list[dict[str, Any]]:
+    _, rows = _acceptance_table(spec_text)
+    selected = []
+    for row in rows:
+        refs = row.get("contract refs", row.get("条款引用", ""))
+        if refs not in EMPTY_LIST_VALUES and clause not in _parse_list(refs, pattern=_CONTRACT_ID, label="acceptance contract refs"):
+            continue
+        raw = row.get("involved repos", row.get("涉及 repo", ""))
+        repos = owners if raw in EMPTY_LIST_VALUES else owners & set(_parse_list(raw, pattern=_REPO_LABEL, label="acceptance involved repos"))
+        if repos:
+            selected.append({"repos": sorted(repos), "criterion": row})
+    return selected
 
 
 def _spec_table(spec_text: str) -> tuple[dict[str, int], list[dict[str, str]]]:
@@ -232,12 +248,32 @@ def _spec_table(spec_text: str) -> tuple[dict[str, int], list[dict[str, str]]]:
         raise AdaptiveError(str(exc)) from exc
 
 
-def clause_digest(clauses: dict[str, dict[str, Any]], refs: list[str]) -> str:
-    """Digest of the clause subset a single repo is bound to."""
-    selected = {ref: clauses[ref] for ref in sorted(refs) if ref in clauses}
-    return artifact_receipt(
-        json.dumps(selected, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
-    )
+def clause_digest(clauses: dict[str, dict[str, Any]], refs: list[str], *, repo: str | None = None) -> str:
+    """Digest of confirmed clauses and criteria that apply to one repo."""
+    selected = {}
+    for ref in sorted(refs):
+        if ref not in clauses or not clauses[ref]["text"]:
+            raise AdaptiveError(f"contract {ref} has no confirmed clause text")
+        clause = clauses[ref]
+        selected[ref] = {**clause, "acceptances": [item for item in clause["acceptances"]
+                                                   if repo is None or repo in item["repos"]]}
+    return _seal(selected)
+
+
+def _assert_child_binding(path: Path, feature: str, repo: str, spec_text: str,
+                          refs: list[str], *, legacy: bool = False) -> dict[str, str]:
+    from workspace import _global_constraint_digest
+
+    spec = _checked_child_spec(path, feature, repo)
+    if legacy and spec.get("execution_scope") == "single":
+        return spec
+    if spec.get("execution_scope") != "adaptive_child":
+        raise AdaptiveError(f"repo {repo} must use an adaptive child handoff")
+    if spec.get("workspace_clause_sha256") != clause_digest(spec_clauses(spec_text), refs, repo=repo):
+        raise AdaptiveError(f"repo {repo} child clause binding is stale; rebind the affected handoff")
+    if spec.get("workspace_global_sha256") != _global_constraint_digest(spec_text):
+        raise AdaptiveError(f"repo {repo} child global-constraint binding is stale; rebind the affected handoff")
+    return spec
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +282,8 @@ def clause_digest(clauses: dict[str, dict[str, Any]], refs: list[str]) -> str:
 
 
 def _git(repo: Path, *args: str, input_data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
-    environment = dict(os.environ)
+    environment = {key: value for key, value in os.environ.items()
+                   if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}}
     environment["GIT_OPTIONAL_LOCKS"] = "0"
     try:
         return subprocess.run(
@@ -348,7 +385,14 @@ def manifest_entries(repo: Path, feature: str, base_ref: str) -> list[dict[str, 
             raise AdaptiveError("Git snapshot path is unsafe")
         if _is_lifecycle_path(feature, relative):
             continue
-        kind, mode, payload = _entry_payload(repo / relative)
+        parent = repo
+        for part in parsed.parts[:-1]:
+            parent /= part
+            if parent.is_symlink() or not parent.is_dir():
+                kind, mode, payload = "missing", 0, b""
+                break
+        else:
+            kind, mode, payload = _entry_payload(repo / relative)
         entries.append(
             {
                 "path": relative,
@@ -361,17 +405,41 @@ def manifest_entries(repo: Path, feature: str, base_ref: str) -> list[dict[str, 
 
 
 def repo_snapshot_digest(repo: Path, feature: str, base_ref: str) -> str:
-    """Digest of HEAD plus the full content manifest relative to ``base_ref``."""
     head = current_head(repo)
     if head is None:
         raise AdaptiveError(f"repo {repo.name} has no usable Git HEAD")
-    canonical = json.dumps(
-        {"base": base_ref, "head": head, "entries": manifest_entries(repo, feature, base_ref)},
-        ensure_ascii=True,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    return artifact_receipt(canonical)
+    return _snapshot_at_head(repo, feature, base_ref, head)
+
+
+def _snapshot_at_head(repo: Path, feature: str, base: str, head: str) -> str:
+    digest = _seal({"base": base, "head": head, "entries": manifest_entries(repo, feature, base)})
+    return digest
+
+
+def _lifecycle_successor(repo: Path, feature: str, expected: str, current: str) -> bool:
+    if expected == current:
+        return True
+    unborn = expected == _empty_tree(repo)
+    if not unborn and _git(repo, "merge-base", "--is-ancestor", expected, current).returncode:
+        return False
+    # Inspect each intervening commit, including merge edges: changing business
+    # content and then reverting it is not a lifecycle-only transition.
+    revision = current if unborn else f"{expected}..{current}"
+    commits = _git_bytes(repo, "rev-list", revision).decode("ascii").splitlines()
+    changes = _git_bytes(repo, "diff", "--no-renames", "--name-only", "-z", expected, current, "--")
+    if not changes:
+        return False
+    for commit in commits:
+        changes += _git_bytes(repo, "diff-tree", "--root", "-m", "-r", "--no-commit-id", "--no-renames", "--name-only", "-z", commit, "--")
+    return all(_is_lifecycle_path(feature, os.fsdecode(path)) for path in changes.split(b"\0") if path)
+
+
+def _matches_snapshot(repo: Path, feature: str, snapshot: dict[str, Any]) -> bool:
+    head = current_head(repo)
+    expected = snapshot.get("head") or head
+    return bool(head and expected and _lifecycle_successor(repo, feature, expected, head)
+                and _snapshot_at_head(repo, feature, snapshot["base"], expected) == snapshot["digest"]
+                and current_head(repo) == head)
 
 
 # ---------------------------------------------------------------------------
@@ -388,20 +456,22 @@ def private_root(root: Path, feature: str, *, create: bool = False) -> Path:
                 raise AdaptiveError("adaptive private state directory is unsafe")
         elif create:
             try:
-                current.mkdir(mode=0o700)
+                current.mkdir(mode=0o700, exist_ok=True)
             except OSError as exc:
                 raise AdaptiveError("cannot create adaptive private state") from exc
+            if current.is_symlink() or not current.is_dir():
+                raise AdaptiveError("adaptive private state directory is unsafe")
     return current
 
 
 def _read_ledger(root: Path, feature: str) -> dict[str, Any]:
     path = private_root(root, feature) / "ledger.json"
-    if path.is_symlink() or not path.is_file():
+    if not os.path.lexists(path):
         return {"schema_version": 1, "feature": feature_name(feature), "records": {}}
     try:
         value = json.loads(read_regular(path, "adaptive ledger"))
-    except json.JSONDecodeError as exc:
-        raise AdaptiveError("adaptive ledger is invalid JSON") from exc
+    except (ValueError, WorkflowError) as exc:
+        raise AdaptiveError("adaptive ledger is unreadable or invalid") from exc
     if (
         not isinstance(value, dict)
         or value.get("schema_version") != 1
@@ -423,20 +493,19 @@ def _write_ledger(root: Path, feature: str, ledger: dict[str, Any]) -> None:
 
 @contextmanager
 def ledger_lock(root: Path, feature: str) -> Iterator[None]:
-    """Serialize read -> verify -> update on the private Workspace ledger.
+    """Serialize read -> verify -> update on the private Workspace ledger."""
+    with _file_lock(private_root(root, feature, create=True) / "ledger.lock"):
+        yield
 
-    Assessment P1-3: atomic replace only protects a single file write. The
-    compare-and-update sequence as a whole needs a lock, otherwise two
-    concurrent amendments can both report success and one is lost.
-    """
-    directory = private_root(root, feature, create=True)
-    path = directory / "ledger.lock"
-    if path.is_symlink():
-        raise AdaptiveError("adaptive ledger lock is unsafe")
+
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
+        raise AdaptiveError("adaptive operation lock is unsafe")
     try:
         handle = path.open("a+b")
     except OSError as exc:
-        raise AdaptiveError("cannot open adaptive ledger lock") from exc
+        raise AdaptiveError("cannot open adaptive operation lock") from exc
     try:
         if os.name == "nt":
             import msvcrt
@@ -482,7 +551,7 @@ def _expired(deadline: float) -> bool:
     return time.monotonic() >= deadline
 
 
-def _seal(value: dict[str, Any]) -> str:
+def _seal(value: Any) -> str:
     return artifact_receipt(
         json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
     )
@@ -504,13 +573,17 @@ def _put_record(
         "seal": _seal({"id": identifier, "kind": kind, **body}),
     }
     ledger["records"][identifier] = record
+    if kind in {"check", "manual_check", "review"}:
+        # A prior failed move must not leave permission to manually move the
+        # root after a new evidence fact is recorded.
+        ledger.pop("root_archive", None)
     return record
 
 
 def _record(ledger: dict[str, Any], identifier: str, kind: str) -> dict[str, Any]:
     record = ledger["records"].get(identifier)
-    if not isinstance(record, dict) or record.get("kind") != kind:
-        raise AdaptiveError(f"ledger record {identifier} of kind {kind} is missing")
+    if not isinstance(record, dict) or record.get("kind") != kind or record.get("id") != identifier:
+        raise AdaptiveError(f"ledger record {identifier} of kind {kind} is missing or has invalid identity")
     sealed = record.get("seal")
     body = {key: value for key, value in record.items() if key != "seal"}
     if sealed != _seal(body):
@@ -525,10 +598,7 @@ def _record(ledger: dict[str, Any], identifier: str, kind: str) -> dict[str, Any
 
 def _baseline_state(repo_root: Path, feature: str) -> dict[str, Any] | None:
     """A complete, internally consistent first-baseline state, or None."""
-    path = (
-        repo_root / ".helixharness" / "workflow" / feature_name(feature)
-        / "apply-state.json"
-    )
+    path = _baseline_path(repo_root, feature)
     if path.is_symlink() or not path.is_file():
         return None
     try:
@@ -552,182 +622,182 @@ def _baseline_state(repo_root: Path, feature: str) -> dict[str, Any] | None:
     return value
 
 
+def _baseline_path(repo_root: Path, feature: str) -> Path:
+    current = repo_root
+    for part in (".helixharness", "workflow", feature_name(feature)):
+        current /= part
+        if os.path.lexists(current) and (current.is_symlink() or not current.is_dir()):
+            raise AdaptiveError("adaptive baseline directory is unsafe")
+    return current / "apply-state.json"
+
+
+def _repo_write_domain(repo_root: Path) -> Path:
+    top = Path(os.fsdecode(_git_bytes(repo_root, "rev-parse", "--show-toplevel").rstrip(b"\n")))
+    if top.resolve() != repo_root.resolve():
+        raise AdaptiveError(f"repo {repo_root.name} is not its Git worktree root")
+    common = Path(os.fsdecode(_git_bytes(
+        repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir",
+    ).rstrip(b"\n"))).resolve(strict=True)
+    if not common.is_dir():
+        raise AdaptiveError("physical repository write domain is unavailable")
+    return common
+
+
+def _read_repo_lease(domain: Path) -> dict[str, Any] | None:
+    path = domain / "helixharness-writer.json"
+    if not os.path.lexists(path):
+        return None
+    try:
+        value = json.loads(read_regular(path, "physical repository writer lease"))
+    except (ValueError, WorkflowError) as exc:
+        raise AdaptiveError("physical repository writer lease is invalid") from exc
+    if (not isinstance(value, dict) or value.get("version") != 1
+            or any(not isinstance(value.get(key), str) or not value[key]
+                   for key in ("workspace", "feature", "owner"))):
+        raise AdaptiveError("physical repository writer lease is invalid")
+    return value
+
+
+def _write_repo_lease(domain: Path, value: dict[str, Any]) -> None:
+    try:
+        atomic_write_text(domain / "helixharness-writer.json", json.dumps(value) + "\n", mode=0o600)
+    except AtomicWriteError as exc:
+        raise AdaptiveError("cannot reserve physical repository writer lease") from exc
+
+
+def _capture_baseline(repo_root: Path, feature: str) -> dict[str, Any]:
+    head = current_head(repo_root)
+    if head is None:
+        raise AdaptiveError(f"repo {repo_root.name} has no usable Git HEAD")
+    entries = manifest_entries(repo_root, feature, head)
+    spec_path = repo_root / "docs" / "specs" / "active" / feature / "spec.md"
+    receipt = "0" * 64
+    if os.path.lexists(spec_path):
+        spec_text = read_regular(spec_path, "repo spec.md")
+        spec_contract(spec_text)
+        receipt = contract_binding_digest(spec_text)
+    if current_head(repo_root) != head or manifest_entries(repo_root, feature, head) != entries:
+        raise AdaptiveError(f"repo {repo_root.name} changed during first baseline capture")
+    return {
+        "apply_baseline_head": head,
+        "apply_baseline_manifest": entries,
+        "apply_baseline_sha256": _seal(entries),
+        "apply_spec_receipt_sha256": receipt,
+        "feature": feature,
+        "schema_version": 1,
+    }
+
+
+def _baseline_fact(ledger: dict[str, Any], repo: str, path: Path) -> dict[str, Any] | None:
+    fact = ledger.get("first_baselines", {}).get(repo)
+    if fact is None:
+        return None
+    if not isinstance(fact, dict) or not isinstance(fact.get("state"), dict):
+        raise AdaptiveError(f"repo {repo} lacks a complete original baseline fact; do not recapture it")
+    state = fact["state"]
+    if fact.get("path") != str(path.resolve()) or fact.get("seal") != _seal({"state": state, "path": fact.get("path")}):
+        raise AdaptiveError(f"repo {repo} immutable baseline fact is invalid or belongs to another worktree")
+    return state
+
+
 def begin_apply(root: Path, feature: str, repositories: list[dict[str, Any]]) -> dict[str, Any]:
-    """Record first baselines and take the writer lease before any write.
-
-    Reassessment P2-1: the first baseline is immutable. Its facts live in
-    the Workspace ledger; the repo-private file is a derived copy. On
-    resume, a missing or incomplete copy is restored from the ledger
-    fact, never re-captured from the current HEAD. When the ledger holds no
-    fact and a feature already started, starting is refused rather than
-    guessing a baseline.
-
-    The lease is exclusive per repository path, not per feature: two
-    features writing the same repo cannot run at the same time.
-    """
-    root = root.resolve()
-    feature = feature_name(feature)
-    with ledger_lock(root, feature):
+    """Reserve physical writer domains and persist whole first-baseline facts before materializing."""
+    root, feature = root.resolve(), feature_name(feature)
+    owner = os.environ.get("HELIXHARNESS_WRITER_ID") or f"session-{os.getpid()}"
+    paths = {str(item["repo"]): Path(str(item["path"])).resolve() for item in repositories}
+    # Even a read participant gets repo-local baseline and archive state.
+    # Reserve its physical repository too rather than allow those to collide.
+    domains = sorted({_repo_write_domain(path) for path in paths.values()})
+    identity = {"version": 1, "workspace": str(root), "feature": feature, "owner": owner}
+    with ledger_lock(root, feature), ExitStack() as locks:
+        for domain in domains:
+            locks.enter_context(_file_lock(domain / "helixharness-writer.lock"))
         ledger = _read_ledger(root, feature)
+        lease = ledger.get("writer_lease", {})
+        if lease.get("status") in {"held", "preparing", "releasing"}:
+            if lease.get("owner") != owner or lease.get("status") == "releasing":
+                raise AdaptiveError("another writer holds this Workspace write domain; release it before resuming")
+            if lease.get("domains") != list(map(str, domains)):
+                raise AdaptiveError("recorded writer domain differs; release it before resuming")
+        for domain in domains:
+            holder = _read_repo_lease(domain)
+            if holder is not None and holder != identity:
+                raise AdaptiveError(f"another feature or Workspace writer holds the same repositories ({holder['feature']})")
         facts = ledger.setdefault("first_baselines", {})
-        lease = ledger.get("writer_lease")
-        if isinstance(lease, dict) and lease.get("status") == "held":
-            if lease.get("owner") != os.environ.get("HELIXHARNESS_WRITER_ID", ""):
-                raise AdaptiveError(
-                    "another writer holds this Workspace write domain; "
-                    "confirm the previous writer released it before resuming"
-                )
-        _reject_overlapping_leases(root, feature, repositories, ledger)
-        baselines: dict[str, Any] = {}
-        materialize: dict[str, str] = {}
-        for item in repositories:
-            repo = str(item["repo"])
-            repo_root = Path(str(item["path"]))
-            fact = facts.get(repo)
-            state = _baseline_state(repo_root, feature)
-            if isinstance(fact, dict) and fact.get("head"):
-                if state is not None and state["apply_baseline_head"] == fact["head"]:
-                    baselines[repo] = {"first_baseline": "reused", "head": fact["head"]}
-                elif state is None:
-                    # Copy lost or incomplete: restore from the immutable
-                    # ledger fact instead of re-capturing from HEAD.
-                    materialize[repo] = str(fact["head"])
-                    baselines[repo] = {"first_baseline": "restored", "head": fact["head"]}
-                else:
-                    raise AdaptiveError(
-                        f"repo {repo} first baseline disagrees with the recorded "
-                        "immutable baseline; stop and resolve the conflict"
-                    )
-                continue
-            if state is not None:
-                # A baseline exists without a ledger fact: the ledger was
-                # lost. Refuse rather than adopt an unverifiable baseline.
-                raise AdaptiveError(
-                    f"repo {repo} has a first baseline but no immutable record "
-                    "of it; stop instead of guessing the first baseline"
-                )
-            if ledger.get("apply_started"):
-                raise AdaptiveError(
-                    f"repo {repo} first baseline is missing after Apply started; "
-                    "stop instead of re-capturing from the current HEAD"
-                )
-            head = current_head(repo_root)
-            if head is None:
-                raise AdaptiveError(f"repo {repo} has no usable Git HEAD")
-            facts[repo] = {"head": head, "feature": feature}
-            materialize[repo] = head
-            baselines[repo] = {"first_baseline": "recorded", "head": head}
-        _put_record(ledger, "apply_start", "A", {"repos": baselines})
+        if set(facts) - set(paths):
+            raise AdaptiveError("participating repositories changed after first baseline capture")
+        baselines, materialize = {}, {}
+        for repo, path in paths.items():
+            fact = _baseline_fact(ledger, repo, path)
+            state = _baseline_state(path, feature)
+            if fact is None:
+                if ledger.get("apply_started") or os.path.lexists(_baseline_path(path, feature)):
+                    raise AdaptiveError(f"repo {repo} original baseline is missing; stop instead of re-capturing")
+                fact = _capture_baseline(path, feature)
+                body = {"path": str(path), "state": fact}
+                facts[repo] = {**body, "seal": _seal(body)}
+                label = "recorded"
+            elif state is None:
+                label = "restored"
+            elif state == fact:
+                label = "reused"
+            else:
+                raise AdaptiveError(f"repo {repo} first baseline disagrees with the recorded immutable baseline")
+            if label != "reused":
+                materialize[repo] = fact
+            baselines[repo] = {"first_baseline": label, "head": fact["apply_baseline_head"]}
+        # Persist intent and all original facts before the first materialization.
+        lease = {"status": "preparing", "owner": owner, "domains": list(map(str, domains)),
+                 "repos": sorted(map(str, paths.values()))}
         ledger["apply_started"] = True
-        owner = os.environ.get("HELIXHARNESS_WRITER_ID") or f"session-{os.getpid()}"
-        ledger["writer_lease"] = {
-            "status": "held",
-            "owner": owner,
-            "repos": sorted(str(Path(str(item["path"])).resolve()) for item in repositories),
-        }
+        ledger["writer_lease"] = lease
         _write_ledger(root, feature, ledger)
-    for repo, head in materialize.items():
-        repo_root = next(
-            Path(str(item["path"])) for item in repositories if str(item["repo"]) == repo
-        )
-        spec_path = (
-            repo_root / "docs" / "specs" / "active" / feature / "spec.md"
-        )
         try:
-            spec_text = read_regular(spec_path, f"repo {repo} spec.md")
-            receipt = artifact_receipt(
-                json.dumps(
-                    spec_contract(spec_text),
-                    ensure_ascii=False, separators=(",", ":"), sort_keys=True,
-                )
-            )
-        except WorkflowError:
-            receipt = _ADAPTIVE_BASELINE_MARKER
-        _materialize_baseline(repo_root, feature, head, receipt)
-    return {"feature": feature, "baselines": baselines,
-            "writer_lease": "held", "owner": owner}
+            for domain in domains:
+                if _read_repo_lease(domain) is None:
+                    _write_repo_lease(domain, identity)
+            for repo, fact in materialize.items():
+                _materialize_baseline(paths[repo], feature, fact)
+        except WorkflowError as exc:
+            raise AdaptiveError("Apply not granted; retry begin-apply with the same writer or confirm release") from exc
+        _put_record(ledger, "apply_start", "A", {"repos": baselines, "owner": owner})
+        lease["status"] = "held"
+        _write_ledger(root, feature, ledger)
+    return {"feature": feature, "baselines": baselines, "writer_lease": "held", "owner": owner}
 
 
-def _reject_overlapping_leases(
-    root: Path, feature: str, repositories: list[dict[str, Any]],
-    ledger: dict[str, Any],
-) -> None:
-    """Reject a start that would write a repo another feature holds."""
-    wanted = {str(Path(str(item["path"])).resolve()) for item in repositories}
-    owner = os.environ.get("HELIXHARNESS_WRITER_ID", "")
-    base = root / ".helixharness" / "workspace"
-    if not base.is_dir():
-        return
-    for sibling in sorted(base.iterdir()):
-        if sibling.name == feature or sibling.is_symlink() or not sibling.is_dir():
-            continue
-        path = sibling / "ledger.json"
-        if path.is_symlink() or not path.is_file():
-            continue
-        try:
-            other = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        lease = other.get("writer_lease") if isinstance(other, dict) else None
-        if not isinstance(lease, dict) or lease.get("status") != "held":
-            continue
-        overlap = wanted & set(lease.get("repos", []))
-        if overlap:
-            holder = lease.get("owner", "<unknown>")
-            if holder == owner:
-                continue
-            raise AdaptiveError(
-                f"another feature ({sibling.name}) held by {holder} is writing "
-                "the same repositories; wait for it to release: "
-                + ", ".join(sorted(Path(p).name for p in overlap))
-            )
-
-
-def _materialize_baseline(
-    repo_root: Path, feature: str, head: str, spec_receipt_sha256: str
-) -> None:
-    """Write the repo-private first baseline without touching business files."""
+def _materialize_baseline(repo_root: Path, feature: str, fact: dict[str, Any]) -> None:
     from workflow import _write_json_state
 
-    entries = manifest_entries(repo_root, feature, head)
-    canonical = json.dumps(entries, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
-    _write_json_state(
-        repo_root,
-        feature,
-        "apply-state.json",
-        {
-            "apply_baseline_head": head,
-            "apply_baseline_manifest": entries,
-            "apply_baseline_sha256": artifact_receipt(canonical),
-            "apply_spec_receipt_sha256": spec_receipt_sha256,
-            "feature": feature_name(feature),
-            "schema_version": 1,
-        },
-        "Apply state",
-    )
-
-
-_ADAPTIVE_BASELINE_MARKER = "0" * 64
+    _write_json_state(repo_root, feature, "apply-state.json", fact, "Apply state")
 
 
 def release_writer(root: Path, feature: str, *, confirm: bool = False) -> dict[str, Any]:
-    """Release the writer lease after the owner confirms it has stopped."""
-    root = root.resolve()
-    with ledger_lock(root, feature):
+    """Release only this feature's reservations; interrupted release can be retried."""
+    root, feature = root.resolve(), feature_name(feature)
+    with ledger_lock(root, feature), ExitStack() as locks:
         ledger = _read_ledger(root, feature)
-        lease = ledger.get("writer_lease")
-        if not isinstance(lease, dict) or lease.get("status") != "held":
-            return {"feature": feature_name(feature), "writer_lease": "free"}
-        owner = os.environ.get("HELIXHARNESS_WRITER_ID", "")
+        lease = ledger.get("writer_lease", {})
+        if lease.get("status") not in {"held", "preparing", "releasing"}:
+            return {"feature": feature, "writer_lease": "free"}
+        owner = os.environ.get("HELIXHARNESS_WRITER_ID") or f"session-{os.getpid()}"
         if lease.get("owner") != owner and not confirm:
-            raise AdaptiveError(
-                "writer lease is held by another owner; an explicit confirmed "
-                "release is required after verifying that writer has stopped"
-            )
-        lease["status"] = "released"
-        ledger["writer_lease"] = lease
+            raise AdaptiveError("writer lease is held by another owner; an explicit confirmed release is required")
+        domains = sorted(Path(value) for value in lease.get("domains", []))
+        for domain in domains:
+            locks.enter_context(_file_lock(domain / "helixharness-writer.lock"))
+        lease["status"] = "releasing"
         _write_ledger(root, feature, ledger)
-    return {"feature": feature_name(feature), "writer_lease": "released"}
+        identity = {"version": 1, "workspace": str(root), "feature": feature, "owner": lease["owner"]}
+        for domain in domains:
+            if _read_repo_lease(domain) == identity:
+                try:
+                    (domain / "helixharness-writer.json").unlink()
+                except OSError as exc:
+                    raise AdaptiveError("writer release incomplete; retry confirmed release") from exc
+        lease["status"] = "released"
+        _write_ledger(root, feature, ledger)
+    return {"feature": feature, "writer_lease": "released"}
 
 
 def writer_lease_state(root: Path, feature: str) -> dict[str, Any]:
@@ -736,7 +806,138 @@ def writer_lease_state(root: Path, feature: str) -> dict[str, Any]:
     lease = ledger.get("writer_lease")
     if not isinstance(lease, dict):
         return {"status": "free"}
-    return {"status": lease.get("status"), "owner": lease.get("owner")}
+    status = lease.get("status")
+    if status in {"held", "preparing", "releasing"}:
+        return {"status": "held", "owner": lease.get("owner"), "transaction_status": status}
+    return {"status": status, "owner": lease.get("owner")}
+
+
+def _active_evidence_spec(root: Path, feature: str) -> str:
+    text = read_regular(root / "docs" / "specs" / "active" / feature_name(feature) / "spec.md", "workspace spec.md")
+    spec = spec_contract(text)
+    require_adaptive(spec)
+    if spec.get("feature") != feature or spec.get("execution_scope") != "workspace":
+        raise AdaptiveError("active Workspace Spec identity is invalid")
+    return text
+
+
+def _evidence_binding(spec_text: str) -> dict[str, str]:
+    return {"contract_sha256": contract_binding_digest(spec_text),
+            "check_plan_sha256": check_plan_digest(spec_text)}
+
+
+def _evidence_repos(root: Path, spec_text: str, supplied: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    from workspace import load_registry
+
+    registry = load_registry(root)
+    _, rows = _spec_table(spec_text)
+    try:
+        expected = [{"repo": row["repo"], "mode": row["mode"], "path": str(registry[row["repo"]]),
+                     "contract_refs": _parse_list(row["contract refs"], pattern=_CONTRACT_ID, label="contract refs")}
+                    for row in rows]
+    except KeyError as exc:
+        raise AdaptiveError("root Spec names an unregistered repository") from exc
+    if supplied is not None:
+        wanted = {item["repo"]: Path(item["path"]).resolve() for item in expected}
+        found = {item["repo"]: Path(item["path"]).resolve() for item in supplied}
+        if wanted != found or len(supplied) != len(expected):
+            raise AdaptiveError("evidence must cover exactly the registered feature repositories")
+    return expected
+
+
+def review_input(root: Path, feature: str, repositories: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    root, feature = root.resolve(), feature_name(feature)
+    spec_text = _active_evidence_spec(root, feature)
+    snapshots, missing = collect_snapshots(root, feature, _evidence_repos(root, spec_text, repositories))
+    if missing:
+        raise AdaptiveError("cannot freeze review input before first baselines exist for: " + ", ".join(sorted(missing)))
+    if _evidence_binding(_active_evidence_spec(root, feature)) != _evidence_binding(spec_text):
+        raise AdaptiveError("contract changed while freezing evidence input; retry")
+    workspace_id = _workspace_identity(root)
+    return {"feature": feature, "workspace_sha256": workspace_id, "repo_snapshots": snapshots,
+            "scope_sha256": snapshot_digest(snapshots), **_evidence_binding(spec_text)}
+
+
+def _workspace_identity(root: Path) -> str:
+    return _seal({"workspace_root": str(root.resolve())})
+
+
+def check_attestation_input(root: Path, feature: str, *, ac: str, repo: str,
+                            command: list[str], environment: list[str]) -> dict[str, Any]:
+    frozen = review_input(root, feature)
+    spec_text = _active_evidence_spec(root, feature)
+    plan = approved_check_plan(spec_text).get(ac)
+    labels = sorted(_parse_list(", ".join(environment), pattern=_LABEL, label="environment"))
+    mismatch = check_matches_plan(plan, repo=repo, environment=labels, command=command)
+    if not _requires_external_check(plan) or mismatch:
+        raise AdaptiveError(mismatch or "acceptance does not require an external integration run")
+    if any(frozen[key] != value for key, value in _evidence_binding(spec_text).items()):
+        raise AdaptiveError("contract changed while freezing integration input; retry")
+    return {"schema_version": 1, "ac": ac, "repo": repo, "command_sha256": _seal(command),
+            "environment": labels, **{key: value for key, value in frozen.items() if key != "repo_snapshots"}}
+
+
+def review_attestation_bytes(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def _verify_attestation(attestation: dict[str, Any] | None, payload: dict[str, Any], key_variable: str) -> dict[str, Any]:
+    if not isinstance(attestation, dict) or set(attestation) != {"payload", "signature"}:
+        raise AdaptiveError("missing externally signed attestation")
+    if (not isinstance(attestation["payload"], dict)
+            or review_attestation_bytes(attestation["payload"]) != review_attestation_bytes(payload)):
+        raise AdaptiveError("attestation does not bind the expected evidence facts")
+    key = os.environ.get(key_variable)
+    if not key:
+        raise AdaptiveError(f"trusted evidence verifier is not configured ({key_variable})")
+    try:
+        signature = base64.b64decode(attestation["signature"], validate=True)
+        public_key = Path(key).resolve(strict=True)
+        if not signature or len(signature) > 16384 or not public_key.is_file():
+            raise ValueError("invalid signature or public key")
+        with tempfile.NamedTemporaryFile() as file:
+            file.write(signature)
+            file.flush()
+            verified = subprocess.run(
+                ["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature", file.name],
+                input=review_attestation_bytes(payload), capture_output=True, timeout=15,
+            )
+    except (OSError, ValueError, TypeError, binascii.Error, subprocess.SubprocessError) as exc:
+        raise AdaptiveError("cannot verify external evidence attestation") from exc
+    if verified.returncode:
+        raise AdaptiveError("external evidence attestation signature is invalid")
+    return attestation
+
+
+def _attestation_sequence(proof: dict[str, Any] | None) -> int:
+    payload = proof.get("payload") if isinstance(proof, dict) else None
+    sequence = payload.get("sequence") if isinstance(payload, dict) else None
+    if type(sequence) is not int or not 0 < sequence < 2**63:
+        raise AdaptiveError("externally signed attestation requires a positive integer sequence")
+    return sequence
+
+
+def _imported_attestation(ledger: dict[str, Any], kind: str, proof: dict[str, Any]) -> dict[str, Any] | None:
+    payload = proof["payload"]
+    identity = ["workspace_sha256", "feature", *(["risk"] if kind == "review" else ["ac", "repo"])]
+    for identifier, item in ledger["records"].items():
+        if not isinstance(item, dict) or item.get("kind") != kind or not isinstance(item.get("attestation"), dict):
+            continue
+        old = item["attestation"]
+        if old == proof:
+            return _record(ledger, identifier, kind)
+    for item in ledger["records"].values():
+        prior = item.get("attestation") if isinstance(item, dict) and item.get("kind") == kind else None
+        if not isinstance(prior, dict) or not isinstance(prior.get("payload"), dict):
+            continue
+        if all(prior["payload"].get(key) == payload.get(key) for key in identity):
+            if _attestation_sequence(prior) >= _attestation_sequence(proof):
+                raise AdaptiveError("attestation sequence was superseded or conflicts with a recorded proof")
+    return None
+
+
+def _verify_review_attestation(attestation: dict[str, Any] | None, payload: dict[str, Any]) -> dict[str, Any]:
+    return _verify_attestation(attestation, payload, "HELIXHARNESS_REVIEW_PUBLIC_KEY")
 
 
 def record_check(
@@ -750,83 +951,73 @@ def record_check(
     environment: list[str],
     evidence: str,
     repositories: list[dict[str, Any]] | None = None,
+    attestation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run a required check and seal its real result into the ledger.
-
-    The command is executed by this controlled entry point, not described by
-    the agent, so the exit status, the participating repo snapshots and the
-    environment labels are facts rather than prose. Snapshots are taken
-    before and after the run: if code changed while the check ran, the
-    result is recorded but marked unusable for archiving.
-    """
-    root = root.resolve()
-    if not _AC_ID.fullmatch(ac):
-        raise AdaptiveError(f"check acceptance id {ac or '<empty>'} is invalid")
-    if not command:
-        raise AdaptiveError("check command is empty")
-    if evidence not in EVIDENCE_KINDS:
-        raise AdaptiveError(f"check evidence kind {evidence} is invalid")
-    labels = _parse_list(", ".join(environment), pattern=_LABEL, label="environment")
-    before, missing = collect_snapshots(root, feature, repositories or [])
-    if repositories is not None and missing:
-        raise AdaptiveError(
-            "cannot record a check before first baselines exist for: "
-            + ", ".join(sorted(missing))
-        )
-    scope_before = snapshot_digest(before) if before else None
-    try:
-        completed = subprocess.run(
-            command,
-            cwd=str(cwd),
-            capture_output=True,
-            timeout=3600,
-            shell=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        completed = None
-        failure = str(exc)
-    else:
-        failure = None
-    after, _ = collect_snapshots(root, feature, repositories or [])
-    scope_after = snapshot_digest(after) if after else None
-    status = (
-        "passed"
-        if completed is not None and completed.returncode == 0
-        else "failed" if completed is not None else "not-run"
-    )
-    stable = scope_before is not None and scope_before == scope_after
-    # Approved-plan conformance (reassessment P1-2): a run that does not
-    # match the repos, environment, or command the root Spec approved for
-    # this AC is recorded for audit but can never serve as its evidence.
-    plan = approved_check_plan(
-        read_regular(
-            root / "docs" / "specs" / "active" / feature_name(feature) / "spec.md",
-            "workspace spec.md",
-        )
-    ).get(ac)
-    mismatch = check_matches_plan(
-        plan, repo=repo, environment=labels, command=command
-    )
-    body = {
-        "ac": ac,
-        "repo": repo,
-        "command": _redact(command),
-        "environment": labels,
-        "evidence": evidence,
-        "exit_code": completed.returncode if completed is not None else None,
-        "result": status,
-        "snapshot_stable": stable,
-        "scope_sha256": scope_after,
-        "plan_mismatch": mismatch,
-        "failure": failure,
-        "output_sha256": hashlib.sha256(
-            (completed.stdout + completed.stderr) if completed is not None else b""
-        ).hexdigest(),
-        "output_summary": _summary(completed),
-    }
+    """Record a local run or import an externally verified integration result."""
+    root, feature = root.resolve(), feature_name(feature)
+    spec_text = _active_evidence_spec(root, feature)
+    _, acceptances = receipt_contract_refs(spec_text)
+    if ac not in acceptances:
+        raise AdaptiveError(f"check acceptance id {ac or '<empty>'} is not in the root Spec")
+    if evidence != "machine" or not command:
+        raise AdaptiveError("machine check requires a non-empty command and machine evidence kind")
+    items = _evidence_repos(root, spec_text, repositories)
+    expected_cwd = next((Path(item["path"]) for item in items if item["repo"] == repo), None)
+    if expected_cwd is None or cwd.resolve() != expected_cwd.resolve():
+        raise AdaptiveError("check repo and cwd must match the registered feature repository")
+    labels = sorted(_parse_list(", ".join(environment), pattern=_LABEL, label="environment"))
+    frozen = review_input(root, feature, items)
+    binding = _evidence_binding(spec_text)
+    if any(frozen[key] != value for key, value in binding.items()):
+        raise AdaptiveError("contract changed while preparing the check; retry")
+    plan = approved_check_plan(spec_text).get(ac)
+    mismatch = check_matches_plan(plan, repo=repo, environment=labels, command=command)
+    trusted = False
+    exit_code = None
+    failure = None
+    completed = None
+    output_digest = hashlib.sha256(b"").hexdigest()
+    requires_external = _requires_external_check(plan)
+    run_local = not requires_external or mismatch is not None
+    if requires_external and mismatch is None:
+        if attestation is None:
+            mismatch = "approved integration requires a trusted external run attestation"
+        else:
+            external = attestation.get("payload") if isinstance(attestation, dict) else None
+            if not isinstance(external, dict):
+                raise AdaptiveError("integration requires an external attestation payload")
+            exit_code, output_digest = external.get("exit_code"), external.get("output_sha256")
+            if type(exit_code) is not int or not _SHA256.fullmatch(str(output_digest)):
+                raise AdaptiveError("integration attestation lacks a valid exit status or output digest")
+            payload = {"schema_version": 1, "sequence": _attestation_sequence(attestation),
+                       "feature": feature, "ac": ac, "repo": repo,
+                       "command_sha256": _seal(command), "environment": labels,
+                       "scope_sha256": frozen["scope_sha256"], "workspace_sha256": frozen["workspace_sha256"],
+                       **binding, "exit_code": exit_code, "output_sha256": output_digest}
+            _verify_attestation(attestation, payload, "HELIXHARNESS_CHECK_PUBLIC_KEY")
+            trusted = True
+    if run_local:
+        try:
+            completed = subprocess.run(command, cwd=str(cwd), capture_output=True, timeout=3600, shell=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            failure = type(exc).__name__
+        else:
+            exit_code = completed.returncode
+            output_digest = hashlib.sha256(completed.stdout + completed.stderr).hexdigest()
     with ledger_lock(root, feature):
+        after = review_input(root, feature, items)
+        stable = all(after[key] == frozen[key] for key in ("scope_sha256", *binding))
         ledger = _read_ledger(root, feature)
-        record = _put_record(ledger, "check", "K", body)
+        if trusted and (existing := _imported_attestation(ledger, "check", attestation)) is not None:
+            return existing
+        record = _put_record(ledger, "check", "K", {
+            "ac": ac, "repo": repo, "command": _redact(command), "command_sha256": _seal(command),
+            "environment": labels, "evidence": evidence, "exit_code": exit_code,
+            "result": "passed" if exit_code == 0 else "failed" if exit_code is not None else "not-run",
+            "snapshot_stable": stable, "scope_sha256": frozen["scope_sha256"], **binding,
+            "plan_mismatch": mismatch, "failure": failure, "output_sha256": output_digest,
+            "trusted_run": trusted, **({"attestation": attestation} if trusted else {}),
+        })
         _write_ledger(root, feature, ledger)
     return record
 
@@ -852,21 +1043,18 @@ def record_manual_check(
         raise AdaptiveError("manual check requires a confirmation source")
     if not summary.strip():
         raise AdaptiveError("manual check requires a summary of what was confirmed")
-    snapshots, missing = collect_snapshots(root, feature, repositories or [])
-    if repositories is not None and missing:
-        raise AdaptiveError(
-            "cannot record a manual check before first baselines exist for: "
-            + ", ".join(sorted(missing))
-        )
-    body = {
-        "ac": ac,
-        "confirmed_by": confirmed_by.strip(),
-        "summary": summary.strip(),
-        "result": "passed",
-        "snapshot_stable": True,
-        "scope_sha256": snapshot_digest(snapshots) if snapshots else None,
-    }
     with ledger_lock(root, feature):
+        spec_text = _active_evidence_spec(root, feature)
+        if ac not in receipt_contract_refs(spec_text)[1]:
+            raise AdaptiveError(f"check acceptance id {ac} is not in the root Spec")
+        frozen = review_input(root, feature, repositories)
+        binding = _evidence_binding(spec_text)
+        if any(frozen[key] != value for key, value in binding.items()):
+            raise AdaptiveError("contract changed while recording the check; retry")
+        body = {"ac": ac, "confirmed_by": confirmed_by.strip(), "summary": summary.strip(),
+                "result": "passed", "snapshot_stable": True, "scope_sha256": frozen["scope_sha256"],
+                **binding, "plan_mismatch": "approved check requires machine evidence"
+                if ac in approved_check_plan(spec_text) else None}
         ledger = _read_ledger(root, feature)
         record = _put_record(ledger, "manual_check", "K", body)
         _write_ledger(root, feature, ledger)
@@ -884,17 +1072,13 @@ def record_review(
     reviewed_scope_sha256: str,
     source: str = "host",
     risk: str | None = None,
+    attestation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Record an independent review bound to the input it actually consumed.
+    """Accept an independent signed review of the exact frozen version.
 
-    Reassessment P1-2: the caller states the snapshot digest the reviewer
-    was handed (``reviewed_scope_sha256``). This entry point does not
-    compute it on the reviewer's behalf: the declaration must equal the
-    freshly recomputed snapshot combination, proving the reviewer consumed
-    this frozen input rather than an older or different one. ``source``
-    records where the verdict came from - ``host`` (a separate host-run
-    reviewer context) or ``human`` (a human review); a main-agent self
-    report is not an accepted source. The implementer is never independent.
+    A caller-supplied digest or source name is only a claim. The provisioned
+    verifier authenticates the reviewer's assertion; it does not itself
+    launch a separate host context or observe a human reviewing the inputs.
     """
     root = root.resolve()
     if mode not in REVIEW_MODES:
@@ -915,26 +1099,28 @@ def record_review(
         raise AdaptiveError(
             "the implementer cannot act as the independent reviewer"
         )
-    current = snapshot_digest(snapshots)
-    if reviewed_scope_sha256 != current:
-        raise AdaptiveError(
-            "the review was recorded against a different snapshot than the "
-            "current one; hand the reviewer the current frozen input"
-        )
-    body: dict[str, Any] = {
-        "mode": mode,
-        "verdict": verdict,
-        "reviewer": reviewer.strip(),
-        "source": source,
-        "scope_sha256": current,
-    }
-    if risk is not None:
-        if risk not in FOCUSED_RISKS:
-            raise AdaptiveError(f"focused review risk {risk} is not recognized")
-        body["risk"] = risk
+    if risk is not None and risk not in FOCUSED_RISKS:
+        raise AdaptiveError(f"focused review risk {risk} is not recognized")
     with ledger_lock(root, feature):
+        frozen = review_input(root, feature)
+        if reviewed_scope_sha256 != frozen["scope_sha256"] or snapshot_digest(snapshots) != reviewed_scope_sha256:
+            raise AdaptiveError("the review was recorded against a different snapshot than the current one")
         ledger = _read_ledger(root, feature)
-        record = _put_record(ledger, "review", "R", body)
+        implementers = {item.get("owner") for item in ledger["records"].values()
+                        if isinstance(item, dict) and item.get("kind") == "apply_start"}
+        if reviewer.strip() in implementers:
+            raise AdaptiveError("the implementer cannot act as the independent reviewer")
+        body = {"mode": mode, "verdict": verdict, "reviewer": reviewer.strip(), "source": source,
+                **{key: frozen[key] for key in ("scope_sha256", "contract_sha256", "check_plan_sha256")}}
+        if attestation is None:
+            raise AdaptiveError("missing externally signed attestation")
+        proof = _verify_review_attestation(attestation, {"schema_version": 1, "feature": feature, "risk": risk,
+                                                         "sequence": _attestation_sequence(attestation),
+                                                         "workspace_sha256": frozen["workspace_sha256"], **body})
+        if proof is not None and (existing := _imported_attestation(ledger, "review", proof)) is not None:
+            return existing
+        record = _put_record(ledger, "review", "R", {**body, "attestation": proof,
+                             **({"risk": risk} if risk is not None else {})})
         _write_ledger(root, feature, ledger)
     return record
 
@@ -949,14 +1135,6 @@ def _redact(command: list[str]) -> list[str]:
     return [clean(token) for token in command]
 
 
-def _summary(completed: subprocess.CompletedProcess[bytes] | None) -> str:
-    if completed is None:
-        return ""
-    tail = (completed.stdout + completed.stderr).decode("utf-8", "backslashreplace")
-    lines = [line for line in tail.splitlines() if line.strip()]
-    return "\n".join(lines[-5:])
-
-
 def snapshot_digest(snapshots: list[dict[str, Any]]) -> str:
     """Digest over the ordered repo snapshot combination."""
     canonical = json.dumps(
@@ -965,6 +1143,7 @@ def snapshot_digest(snapshots: list[dict[str, Any]]) -> str:
                 "repo": item["repo"],
                 "base": item["base"],
                 "digest": item["digest"],
+                **({"head": item["head"]} if "head" in item else {}),
             }
             for item in snapshots
         ],
@@ -985,22 +1164,36 @@ def collect_snapshots(
     root: Path, feature: str, repositories: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Return (snapshots, repos_without_baseline) for the participating repos."""
+    ledger = _read_ledger(root, feature)
+    prior = {}
+    try:
+        prior = {item["repo"]: item for item in _validate_snapshots(_receipt_text(root, feature, "active"))}
+    except WorkflowError:
+        pass
     snapshots: list[dict[str, Any]] = []
     missing: list[str] = []
     for item in repositories:
         repo = str(item["repo"])
         repo_root = Path(str(item["path"]))
-        base = _repo_first_baseline(repo_root, feature)
-        if base is None:
+        state = _baseline_state(repo_root, feature)
+        fact = _baseline_fact(ledger, repo, repo_root)
+        if state is None or fact is None:
             missing.append(repo)
             continue
-        snapshots.append(
-            {
-                "repo": repo,
-                "base": base,
-                "digest": repo_snapshot_digest(repo_root, feature, base),
-            }
-        )
+        if state != fact:
+            raise AdaptiveError(f"repo {repo} baseline copy disagrees with the original fact")
+        base = fact["apply_baseline_head"]
+        head = current_head(repo_root)
+        if head is None:
+            raise AdaptiveError(f"repo {repo} has no usable Git HEAD")
+        frozen = (_child_archive_record(repo_root, feature) or {}).get("snapshot")
+        if frozen is None and repo in prior and "head" in prior[repo]:
+            frozen = {key: prior[repo][key] for key in ("base", "head", "digest")}
+        if isinstance(frozen, dict) and frozen.get("base") == base and _matches_snapshot(repo_root, feature, frozen):
+            snapshots.append({"repo": repo, **frozen})
+        else:
+            snapshots.append({"repo": repo, "base": base, "head": head,
+                              "digest": _snapshot_at_head(repo_root, feature, base, head)})
     return snapshots, missing
 
 
@@ -1041,7 +1234,7 @@ def _section(receipt_text: str, heading: str, *boundaries: str) -> str:
     return section
 
 
-def _receipt_frontmatter(receipt_text: str) -> dict[str, str]:
+def _receipt_frontmatter(receipt_text: str, *, historical: bool = False) -> dict[str, str]:
     values, _, _ = frontmatter(receipt_text, RECEIPT_FILENAME)
     if values.get("execution_scope") != "workspace":
         raise AdaptiveError("delivery receipt execution_scope is invalid")
@@ -1050,7 +1243,7 @@ def _receipt_frontmatter(receipt_text: str) -> dict[str, str]:
     version = values.get("receipt_version")
     if not re.fullmatch(r"[1-9][0-9]*", version or ""):
         raise AdaptiveError("delivery receipt receipt_version is invalid")
-    if int(version) != ADAPTIVE_RECEIPT_VERSION:
+    if int(version) != ADAPTIVE_RECEIPT_VERSION and not (historical and int(version) == _LEGACY_RECEIPT_VERSION):
         raise AdaptiveError(
             f"delivery receipt version {version} is unsupported; "
             f"expected {ADAPTIVE_RECEIPT_VERSION}"
@@ -1118,6 +1311,8 @@ def _validate_snapshots(receipt_text: str) -> list[dict[str, Any]]:
             raise AdaptiveError(
                 f"delivery receipt repo {repo} snapshot has no first baseline commit"
             )
+        if "sealed head" in row and not _OID.fullmatch(row["sealed head"]):
+            raise AdaptiveError(f"delivery receipt repo {repo} sealed HEAD is invalid")
         if not _SHA256.fullmatch(row["snapshot sha256"]):
             raise AdaptiveError(
                 f"delivery receipt repo {repo} snapshot sha256 is invalid"
@@ -1127,13 +1322,15 @@ def _validate_snapshots(receipt_text: str) -> list[dict[str, Any]]:
                 "repo": repo,
                 "base": row["first baseline"],
                 "digest": row["snapshot sha256"],
+                **({"head": row["sealed head"]} if "sealed head" in row else {}),
             }
         )
     return result
 
 
 def _validate_checks(
-    receipt_text: str, acceptances: set[str], ledger: dict[str, Any]
+    receipt_text: str, acceptances: set[str], ledger: dict[str, Any], *,
+    scope: str, spec_text: str, historical: bool,
 ) -> list[dict[str, Any]]:
     """Every AC needs a ledger-sealed check whose result actually passed."""
     rows = _table(
@@ -1141,7 +1338,10 @@ def _validate_checks(
         "verification",
         {"ac", "evidence", "record"},
     )
-    covered: dict[str, dict[str, Any]] = {}
+    covered: dict[tuple[str, str | None], dict[str, Any]] = {}
+    plan = {} if historical else approved_check_plan(spec_text)
+    binding = {} if historical else _evidence_binding(spec_text)
+    result = []
     for row in rows:
         ac = row["ac"]
         if not _AC_ID.fullmatch(ac):
@@ -1152,8 +1352,6 @@ def _validate_checks(
             raise AdaptiveError(
                 f"delivery receipt check {ac} is not confirmed in the root spec"
             )
-        if ac in covered:
-            raise AdaptiveError(f"delivery receipt check {ac} is duplicated")
         if row["evidence"] not in EVIDENCE_KINDS:
             raise AdaptiveError(
                 f"delivery receipt check {ac} has invalid evidence kind"
@@ -1173,28 +1371,33 @@ def _validate_checks(
                 f"required check {ac} has a non-passing recorded result "
                 f"({record.get('result')}); revalidation is required"
             )
-        covered[ac] = record
-    missing = sorted(acceptances - set(covered))
-    if missing:
-        raise AdaptiveError(
-            "delivery receipt is missing passing evidence for: " + ", ".join(missing)
-        )
-    return [
-        {
-            "ac": row["ac"],
-            "evidence": row["evidence"],
-            "record": row["record"],
-            "command": covered[row["ac"]].get("command"),
-            "exit_code": covered[row["ac"]].get("exit_code"),
-            "confirmed_by": covered[row["ac"]].get("confirmed_by"),
-        }
-        for row in rows
-    ]
+        legacy = historical and "contract_sha256" not in record
+        repo = record.get("repo") if ac in plan and not legacy else None
+        if row.get("check repo", repo or "—") != (repo or "—"):
+            raise AdaptiveError(f"delivery receipt check {ac} repo disagrees with its ledger record")
+        key = (ac, repo)
+        if key in covered:
+            raise AdaptiveError(f"delivery receipt check {ac} is duplicated")
+        if not legacy:
+            issue = _check_issue(record, scope=scope, binding=binding, plan=plan.get(ac))
+            if issue:
+                raise AdaptiveError(f"delivery receipt check {ac}: {issue}")
+        covered[key] = record
+        result.append({"ac": ac, "repo": repo, "evidence": row["evidence"], "record": identifier,
+                       **{name: record.get(name) for name in ("command", "exit_code", "confirmed_by")}})
+    expected = {(ac, repo) for ac in acceptances for repo in plan.get(ac, {}).get("repos", [None])}
+    if historical:
+        expected = {(ac, repo) for ac, repo in expected if not ((ac, None) in covered and
+                    "contract_sha256" not in covered[ac, None])}
+        expected |= {key for key, value in covered.items() if "contract_sha256" not in value}
+    if set(covered) != expected:
+        raise AdaptiveError("delivery receipt verification rows do not cover exactly the approved checks")
+    return result
 
 
 def _validate_review(
     receipt_text: str, snapshot_digest_value: str, ledger: dict[str, Any],
-    required_risks: set[str],
+    required_risks: set[str], *, spec_text: str, historical: bool,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     rows = _table(
         receipt_text, "review", {"mode", "verdict", "record", "scope sha256"}
@@ -1215,10 +1418,12 @@ def _validate_review(
         raise AdaptiveError(
             f"ledger record {row['record']} is a focused review, not the primary review"
         )
-    if review.get("source") not in REVIEW_SOURCES:
-        raise AdaptiveError(
-            "independent review has no verifiable source"
-        )
+    binding = {} if historical else _evidence_binding(spec_text)
+    legacy = historical and "contract_sha256" not in review
+    if review.get("source") not in REVIEW_SOURCES or (not legacy and not review.get("attestation")):
+        raise AdaptiveError("independent review has no verifiable source")
+    if not legacy and (issue := _evidence_record_issue(review, scope=snapshot_digest_value, binding=binding)):
+        raise AdaptiveError(f"independent review: {issue}")
     if review.get("scope_sha256") != snapshot_digest_value or row["scope sha256"] != snapshot_digest_value:
         raise AdaptiveError(
             "delivery receipt review does not cover the current repo snapshots"
@@ -1254,6 +1459,11 @@ def _validate_review(
                 raise AdaptiveError(
                     f"focused re-review {risk} does not cover the current repo snapshots"
                 )
+            legacy = historical and "contract_sha256" not in record
+            if record.get("source") not in REVIEW_SOURCES or (not legacy and not record.get("attestation")):
+                raise AdaptiveError(f"focused re-review {risk} has no verifiable source")
+            if not legacy and (issue := _evidence_record_issue(record, scope=snapshot_digest_value, binding=binding)):
+                raise AdaptiveError(f"focused re-review {risk}: {issue}")
             focused.append(record)
     missing_risks = sorted(required_risks - seen_risks)
     if missing_risks:
@@ -1314,7 +1524,7 @@ def _parse_revisions(section: str) -> list[dict[str, str]]:
     rows = _table(
         section,
         "receipt revision",
-        {"revision", "reason", "affected", "prior receipt sha256", "ledger record"},
+        {"revision", "reason", "affected", "prior receipt sha256"},
     )
     expected = 1
     parsed: list[dict[str, str]] = []
@@ -1369,7 +1579,8 @@ def validate_adaptive_receipt(
     if spec.get("execution_scope") != "workspace":
         raise AdaptiveError("workspace spec.md execution_scope is invalid")
     require_adaptive(spec)
-    values = _receipt_frontmatter(receipt_text)
+    values = _receipt_frontmatter(receipt_text, historical=state == "completed")
+    receipt_version = int(values["receipt_version"])
     if values.get("feature") != feature:
         raise AdaptiveError("delivery receipt feature does not match")
     contracts, acceptances = receipt_contract_refs(spec_text)
@@ -1384,10 +1595,24 @@ def validate_adaptive_receipt(
     ledger = _read_ledger(root, feature)
     recorded = _validate_snapshots(receipt_text)
     snapshot_value = snapshot_digest(recorded)
-    checks = _validate_checks(receipt_text, acceptances, ledger)
+    current_contract = contract_binding_digest(spec_text)
+    archived_legacy = receipt_version == _LEGACY_RECEIPT_VERSION
+    if archived_legacy and any("head" in item for item in recorded):
+        raise AdaptiveError("legacy archive contains an unexpected snapshot format")
+    if not archived_legacy and any("head" not in item for item in recorded):
+        raise AdaptiveError("delivery receipt is missing sealed repository HEADs")
+    if archived_legacy:
+        if values.get("contract_sha256") != _legacy_contract_binding_digest(spec_text):
+            raise AdaptiveError("legacy archived receipt does not match its frozen contract")
+    elif values.get("contract_sha256") != current_contract or values.get("check_plan_sha256") != check_plan_digest(spec_text):
+        raise AdaptiveError("confirmed contract content changed or approved check plan changed; revalidate the receipt")
+    if [item["repo"] for item in recorded] != [item["repo"] for item in repositories]:
+        raise AdaptiveError("delivery receipt snapshot scope does not match the participating repositories")
+    checks = _validate_checks(receipt_text, acceptances, ledger, scope=snapshot_value,
+                              spec_text=spec_text, historical=archived_legacy)
     required_risks = required_focus_risks(spec_text)
     review, focused = _validate_review(
-        receipt_text, snapshot_value, ledger, required_risks
+        receipt_text, snapshot_value, ledger, required_risks, spec_text=spec_text, historical=archived_legacy,
     )
     resources = validate_declared_resources(receipt_text, repositories)
     blocked = [item["verdict"] for item in focused if item["verdict"] == "REJECT"]
@@ -1399,17 +1624,16 @@ def validate_adaptive_receipt(
     # Contract binding (reassessment P1-3): the evidence was sealed against
     # a specific version of the confirmed clauses and global constraints.
     # A later change to that content invalidates it even with no code drift.
-    current_contract = contract_binding_digest(spec_text)
-    sealed_contract = values.get("contract_sha256")
-    if sealed_contract != current_contract:
-        reasons.append(
-            "confirmed contract content changed since the receipt was sealed; "
-            "rebind the affected scope and revalidate"
-        )
+    if not archived_legacy:
+        history = [item for item in ledger.get("receipt_revisions", []) if item.get("status") == "committed"]
+        stored_revisions = [{key: item[key] for key in ("revision", "reason", "affected", "prior_receipt_sha256")}
+                            for item in history]
+        if receipt_revisions(receipt_text) != stored_revisions:
+            raise AdaptiveError("delivery receipt revision history disagrees with the ledger")
     return {
         "feature": feature,
         "mode": "adaptive",
-        "receipt_version": ADAPTIVE_RECEIPT_VERSION,
+        "receipt_version": receipt_version,
         "receipt_sha256": artifact_receipt(receipt_text),
         "evidence_ready": not reasons,
         "reasons": reasons,
@@ -1442,13 +1666,9 @@ def approved_check_plan(spec_text: str) -> dict[str, dict[str, Any]]:
     accepted as evidence for that AC.
     """
     plan: dict[str, dict[str, Any]] = {}
-    try:
-        indexes, rows = markdown_table_rows(
-            spec_text, label="workspace spec.md", table_name="acceptance",
-            required_header={"ac"},
-        )
-    except WorkflowError:
-        return plan
+    indexes, rows = _acceptance_table(spec_text)
+    _, repo_rows = _spec_table(spec_text)
+    known = {row["repo"] for row in repo_rows}
     column = next(
         (name for name in indexes if name.casefold() in {"approved check", "批准的验证"}),
         None,
@@ -1463,24 +1683,36 @@ def approved_check_plan(spec_text: str) -> dict[str, dict[str, Any]]:
         entry: dict[str, Any] = {}
         for part in re.split(r"[;；]", raw):
             key, sep, value = part.partition("=")
-            if not sep:
-                continue
             key = key.strip().casefold()
             value = value.strip()
-            if key == "repos":
-                entry["repos"] = _parse_list(
-                    value, pattern=re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*"),
-                    label=f"{ac} approved check repos",
-                )
-            elif key == "env":
-                entry["environment"] = _parse_list(
-                    value, pattern=_LABEL, label=f"{ac} approved check env"
-                )
-            elif key == "cmd":
-                entry["command_prefix"] = shlex.split(value) if value else []
-        if entry:
-            plan[ac] = entry
+            target = {"repos": "repos", "env": "environment", "cmd": "command_prefix"}.get(key)
+            if not sep or target is None or target in entry or not value:
+                raise AdaptiveError(f"{ac} approved check has an invalid or duplicate field")
+            try:
+                entry[target] = (shlex.split(value) if key == "cmd" else
+                                 sorted(_parse_list(value, pattern=_REPO_LABEL if key == "repos" else _LABEL,
+                                                    label=f"{ac} approved check {key}")))
+            except ValueError as exc:
+                raise AdaptiveError(f"{ac} approved check command is invalid") from exc
+        if not entry.get("command_prefix") or not entry.get("repos"):
+            raise AdaptiveError(f"{ac} approved check requires non-empty repos and cmd")
+        if set(entry["repos"]) - known:
+            raise AdaptiveError(f"{ac} approved check references a repo outside the root Spec")
+        raw_repos = row.get("involved repos", row.get("涉及 repo", ""))
+        if raw_repos not in EMPTY_LIST_VALUES and set(entry["repos"]) != set(
+            _parse_list(raw_repos, pattern=_REPO_LABEL, label=f"{ac} involved repos")
+        ):
+            raise AdaptiveError(f"{ac} approved check must cover every involved repo")
+        plan[ac] = entry
     return plan
+
+
+def check_plan_digest(spec_text: str) -> str:
+    return _seal(approved_check_plan(spec_text))
+
+
+def _requires_external_check(plan: dict[str, Any] | None) -> bool:
+    return bool(plan and (plan.get("environment") or len(plan["repos"]) > 1))
 
 
 def check_matches_plan(
@@ -1504,23 +1736,28 @@ def check_matches_plan(
 
 
 def contract_binding_digest(spec_text: str) -> str:
-    """Digest of the confirmed clause content and global constraints.
+    """Digest all confirmed root metadata and business text except lifecycle status."""
+    meta, _, _ = frontmatter(spec_text, "workspace spec.md")
+    # All confirmed business text is conservatively versioned together. A
+    # lifecycle status transition must not change the binding.
+    return _seal({"metadata": {key: value for key, value in meta.items() if key != "status"},
+                  "body": artifact_body(spec_text, "workspace spec.md").strip()})
 
-    Covers each C-NN section body, the acceptance table, and the global
-    sections that bind every repo. Identifiers alone are not enough: a
-    changed promise in the same clause ID must invalidate old evidence.
-    """
-    parts: list[str] = [json.dumps(spec_clauses(spec_text), ensure_ascii=False, sort_keys=True)]
-    for heading in (
-        "状态、数据归属与一致性",
-        "兼容、发布与回滚",
-        "稳定性、安全与可观测性",
-        "已确认决策与非目标",
-    ):
-        match = re.search(
-            rf"(?ms)^##[ \t]+{re.escape(heading)}[ \t]*\n(.*?)(?=^##[ \t]+|\Z)",
-            spec_text,
-        )
+
+def _legacy_contract_binding_digest(spec_text: str) -> str:
+    # v2 archived documents remain readable with the original digest algorithm.
+    _, rows = _acceptance_table(spec_text)
+    legacy_acceptances = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    _, repo_rows = _spec_table(spec_text)
+    owners: dict[str, set[str]] = {}
+    for row in repo_rows:
+        for ref in _parse_list(row["contract refs"], pattern=_CONTRACT_ID, label="contract refs"):
+            owners.setdefault(ref, set()).add(row["repo"])
+    clauses = {ref: {"repos": sorted(repos), "text": _clause_text(spec_text, ref),
+                     "acceptances": legacy_acceptances} for ref, repos in owners.items()}
+    parts = [json.dumps(clauses, ensure_ascii=False, sort_keys=True)]
+    for heading in ("状态、数据归属与一致性", "兼容、发布与回滚", "稳定性、安全与可观测性", "已确认决策与非目标"):
+        match = re.search(rf"(?ms)^##[ \t]+{re.escape(heading)}[ \t]*\n(.*?)(?=^##[ \t]+|\Z)", spec_text)
         if match:
             parts.append(f"## {heading}\\n{match.group(1).strip()}\\n")
     return artifact_receipt("\\n".join(parts))
@@ -1636,8 +1873,8 @@ def amend_adaptive_receipt(
     lock with a compare-and-swap on the prior receipt digest.
     """
     root = root.resolve()
-    if not reason.strip():
-        raise AdaptiveError("delivery receipt amendment reason is empty")
+    if not reason.strip() or "\n" in reason or "\r" in reason or "|" in reason:
+        raise AdaptiveError("delivery receipt amendment requires a non-empty single-line reason without table delimiters")
     if not affected:
         raise AdaptiveError(
             "delivery receipt amendment must declare its affected scope"
@@ -1648,10 +1885,14 @@ def amend_adaptive_receipt(
             "amendment affects clauses that are not confirmed in the root Spec: "
             + ", ".join(unknown)
         )
-    receipt_path = (
-        root / "docs" / "specs" / "active" / feature_name(feature) / RECEIPT_FILENAME
-    )
+    receipt_path = root / "docs" / "specs" / "active" / feature_name(feature) / RECEIPT_FILENAME
+    body, _ = _split_revisions(updated_receipt)
+    body_digest = artifact_receipt(body.rstrip())
     with ledger_lock(root, feature):
+        active_spec = _active_evidence_spec(root, feature)
+        current_contracts, current_acceptances = receipt_contract_refs(active_spec)
+        if set(affected) - current_contracts - current_acceptances:
+            raise AdaptiveError("amendment affected refs are no longer present in the current root Spec")
         ledger = _read_ledger(root, feature)
         history = ledger.setdefault("receipt_revisions", [])
         # Repair any interrupted amendment before accepting a new one.
@@ -1660,6 +1901,7 @@ def amend_adaptive_receipt(
             recovered.get("prior_receipt_sha256") == expected_prior_sha256
             and recovered.get("reason") == reason.strip()
             and recovered.get("affected") == sorted(set(affected))
+            and recovered.get("body_sha256", body_digest) == body_digest
         ):
             # Idempotent retry of the amendment whose publish was repaired
             # just now: it already landed, so do not create a second revision.
@@ -1679,13 +1921,14 @@ def amend_adaptive_receipt(
                 "delivery receipt changed since the amendment was prepared; "
                 "re-read the current receipt and re-apply the amendment"
             )
-        body, _ = _split_revisions(updated_receipt)
+        ledger.pop("root_archive", None)
         affected_sorted = sorted(set(affected))
         entry = {
             "revision": f"RV-{len(history) + 1:02d}",
             "reason": reason.strip(),
             "affected": affected_sorted,
             "prior_receipt_sha256": expected_prior_sha256,
+            "body_sha256": body_digest,
             "status": "prepared",
         }
         amended = _render_receipt_with_history(body, history + [entry])
@@ -1745,15 +1988,16 @@ def _recover_prepared_revision(
         if entry.get("status") != "prepared":
             continue
         text = entry.get("receipt_text")
-        if not isinstance(text, str):
-            # Nothing replayable: the amendment never became durable.
-            entry["status"] = "abandoned"
-            continue
-        if receipt_path.is_file() and not receipt_path.is_symlink():
-            current = read_regular(receipt_path, RECEIPT_FILENAME)
-            if artifact_receipt(current) != entry.get("receipt_sha256"):
-                # The receipt still shows the pre-amendment content: replay.
+        if not isinstance(text, str) or artifact_receipt(text) != entry.get("receipt_sha256"):
+            raise AdaptiveError("prepared receipt revision has no verifiable replay content")
+        current = artifact_receipt(read_regular(receipt_path, RECEIPT_FILENAME)) if os.path.lexists(receipt_path) else None
+        if current not in {None, entry.get("prior_receipt_sha256"), entry.get("receipt_sha256")}:
+            raise AdaptiveError("prepared revision conflicts with the current receipt; resolve before retrying")
+        if current != entry.get("receipt_sha256"):
+            try:
                 atomic_write_text(receipt_path, text)
+            except AtomicWriteError as exc:
+                raise AdaptiveError("cannot replay prepared receipt revision; retry after restoring the destination") from exc
         entry["status"] = "committed"
         entry.pop("receipt_text", None)
         repaired = entry
@@ -1763,7 +2007,8 @@ def _recover_prepared_revision(
 
 
 def child_delivery_state(
-    repo_root: Path, feature: str, receipt_sha256: str
+    repo_root: Path, feature: str, receipt_sha256: str, *, repo: str | None = None,
+    historical: bool = False, expected_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Classify one child repo without inferring completion from a directory.
 
@@ -1791,11 +2036,9 @@ def child_delivery_state(
         if spec_path.is_symlink() or not spec_path.is_file():
             return {"state": "invalid", "reason": "active spec.md is missing or unsafe"}
         try:
-            spec = spec_contract(read_regular(spec_path, "spec.md"))
-            validate_thin_receipt(
-                active / RECEIPT_FILENAME, feature,
-                str(spec.get("workspace_repo", "")), receipt_sha256,
-            )
+            spec = _checked_child_spec(spec_path, feature, repo)
+            if receipt_sha256:
+                validate_thin_receipt(active / RECEIPT_FILENAME, feature, str(spec["workspace_repo"]), receipt_sha256)
         except WorkflowError as exc:
             return {"state": "invalid", "reason": str(exc)}
         return {
@@ -1811,10 +2054,19 @@ def child_delivery_state(
             return {"state": "invalid", "reason": "completed spec.md is missing or unsafe"}
         archive = _child_archive_record(repo_root, feature)
         if archive is None:
-            return {"state": "invalid",
-                    "reason": "artifacts were moved but the archive was never recorded"}
+            result = {"state": "invalid", "reason": "artifacts were moved but the archive was never recorded"}
+            if (not historical and expected_snapshot and receipt_sha256 and repo
+                    and not os.path.lexists(_child_state_dir(repo_root, feature) / "archive.json")):
+                try:
+                    spec = _checked_child_spec(spec_path, feature, repo)
+                    validate_thin_receipt(completed / RECEIPT_FILENAME, feature, repo, receipt_sha256)
+                    if spec["status"] == "completed" and _matches_snapshot(repo_root, feature, expected_snapshot):
+                        result["archive_recoverable"] = True
+                except WorkflowError:
+                    pass
+            return result
         try:
-            spec = spec_contract(read_regular(spec_path, "spec.md"))
+            spec = _checked_child_spec(spec_path, feature, repo)
             if spec.get("status") != "completed":
                 return {"state": "invalid",
                         "reason": "archived child spec.md is not status: completed"}
@@ -1831,34 +2083,42 @@ def child_delivery_state(
             "archive_recorded": True,
             "frozen_receipt_sha256": str(archive["root_receipt_sha256"]),
             "frozen_snapshot": archive.get("snapshot_sha256"),
-            "content_unchanged": _child_content_matches(
-                repo_root, feature, str(archive.get("snapshot_sha256", ""))
-            ),
-            "delivery_choice": _child_delivery_choice(repo_root, feature),
+            "content_unchanged": None if historical else _child_content_matches(repo_root, feature, archive),
+            "delivery_choice": _child_delivery_choice(repo_root, feature, archive["root_receipt_sha256"]),
         }
     return {"state": "missing", "reason": "feature is in neither active nor completed"}
 
 
-def _child_content_matches(
-    repo_root: Path, feature: str, snapshot_sha256: str
-) -> bool | None:
-    """Whether an archived child's code still matches its frozen snapshot.
+def _checked_child_spec(path: Path, feature: str, repo: str | None) -> dict[str, str]:
+    for parent in path.parents[:4]:
+        if parent.is_symlink():
+            raise AdaptiveError("child spec.md is under an unsafe symlink")
+    spec = spec_contract(read_regular(path, "spec.md"))
+    if (spec.get("feature") != feature or spec.get("execution_scope") not in {"adaptive_child", "single"}
+            or (spec.get("workspace_mode") != "adaptive" and spec.get("execution_scope") != "single")
+            or not spec.get("workspace_repo") or (repo is not None and spec.get("workspace_repo") != repo)):
+        raise AdaptiveError("child spec.md has invalid Workspace identity")
+    return spec
 
-    ``None`` means it cannot be determined (no snapshot was recorded).
-    """
-    if not snapshot_sha256:
-        return None
-    base = _repo_first_baseline(repo_root, feature)
-    if base is None:
-        return False
+
+def _child_content_matches(repo_root: Path, feature: str, archive: dict[str, Any]) -> bool:
     try:
-        return repo_snapshot_digest(repo_root, feature, base) == snapshot_sha256
+        snapshot = archive.get("snapshot")
+        if isinstance(snapshot, dict):
+            return _matches_snapshot(repo_root, feature, snapshot)
+        base = _repo_first_baseline(repo_root, feature)
+        return bool(base and repo_snapshot_digest(repo_root, feature, base) == archive.get("snapshot_sha256"))
     except WorkflowError:
-        return None
+        return False
 
 
 def _child_state_dir(repo_root: Path, feature: str) -> Path:
-    return repo_root / ".helixharness" / "workspace-archive" / feature_name(feature)
+    current = repo_root
+    for part in (".helixharness", "workspace-archive", feature_name(feature)):
+        current /= part
+        if os.path.lexists(current) and (current.is_symlink() or not current.is_dir()):
+            raise AdaptiveError("child archive state directory is unsafe")
+    return current
 
 
 def _child_archive_record(repo_root: Path, feature: str) -> dict[str, Any] | None:
@@ -1874,9 +2134,17 @@ def _child_archive_record(repo_root: Path, feature: str) -> dict[str, Any] | Non
         not isinstance(value, dict)
         or value.get("feature") != feature_name(feature)
         or value.get("status") != "moved"
-        or not re.fullmatch(r"[0-9a-f]{64}", str(value.get("root_receipt_sha256", "")))
+        or value.get("repo") != str(repo_root.resolve())
+        or not _SHA256.fullmatch(str(value.get("root_receipt_sha256", "")))
     ):
         return None
+    if "snapshot" in value:
+        snapshot = value["snapshot"]
+        if not isinstance(snapshot, dict) or set(snapshot) != {"base", "head", "digest"}:
+            return None
+        if not (_OID.fullmatch(str(snapshot["base"])) and _OID.fullmatch(str(snapshot["head"]))
+                and _SHA256.fullmatch(str(snapshot["digest"]))):
+            return None
     return value
 
 
@@ -1884,7 +2152,10 @@ def _child_archive_recorded(repo_root: Path, feature: str) -> bool:
     return _child_archive_record(repo_root, feature) is not None
 
 
-def _child_delivery_choice(repo_root: Path, feature: str) -> str:
+DELIVERY_CHOICES = {"delivered", "deferred", "cancelled"}
+
+
+def _child_delivery_choice(repo_root: Path, feature: str, receipt: str) -> str:
     path = _child_state_dir(repo_root, feature) / "delivery.json"
     if path.is_symlink() or not path.is_file():
         return "pending"
@@ -1892,82 +2163,96 @@ def _child_delivery_choice(repo_root: Path, feature: str) -> str:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "pending"
-    if not isinstance(value, dict) or value.get("feature") != feature_name(feature):
+    if (not isinstance(value, dict) or value.get("feature") != feature_name(feature)
+            or value.get("repo") != str(repo_root.resolve())
+            or value.get("root_receipt_sha256", receipt) != receipt
+            or value.get("status") != value.get("choice") or value.get("status") not in DELIVERY_CHOICES):
         return "pending"
-    return str(value.get("status", "pending"))
+    return value["status"]
 
 
-def record_child_archived(
-    repo_root: Path, feature: str, *, receipt_sha256: str
-) -> dict[str, Any]:
-    """Record that one child's artifacts were moved under the current receipt."""
-    directory = _child_state_dir(repo_root, feature)
-    if directory.is_symlink():
-        raise AdaptiveError("child archive state directory is unsafe")
+def _archive_repositories(workspace_root: Path, feature: str, repo: str, repo_root: Path) -> tuple[str, list[dict[str, Any]]]:
+    text = _active_evidence_spec(workspace_root, feature)
+    if spec_contract(text)["status"] not in {"implemented", "completed"}:
+        raise AdaptiveError("Workspace Spec is not ready for archive")
+    repositories = _evidence_repos(workspace_root, text, None)
+    if not any(item["repo"] == repo and Path(item["path"]).resolve() == repo_root.resolve() for item in repositories):
+        raise AdaptiveError("child does not belong to this Workspace feature")
+    return text, repositories
+
+
+def _write_archive_state(path: Path, value: dict[str, Any]) -> None:
     try:
-        directory.mkdir(parents=True, mode=0o700)
-    except FileExistsError:
-        pass
-    except OSError as exc:
-        raise AdaptiveError("cannot create child archive state") from exc
-    completed = (
-        repo_root / "docs" / "specs" / "completed" / feature_name(feature) / "spec.md"
-    )
-    if completed.is_symlink() or not completed.is_file():
-        raise AdaptiveError(
-            "cannot record archive before the child artifacts are moved"
-        )
-    value: dict[str, Any] = {
-        "feature": feature_name(feature),
-        "repo": str(repo_root.resolve()),
-        "root_receipt_sha256": receipt_sha256,
-        "status": "moved",
-    }
-    # Freeze this child's own content digest so later sibling revalidation
-    # can decide whether the archived evidence is still safe to reuse.
-    base = _repo_first_baseline(repo_root, feature)
-    if base is not None:
+        atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", mode=0o600)
+    except AtomicWriteError as exc:
+        raise AdaptiveError("cannot record archive state") from exc
+
+
+def record_child_archived(repo_root: Path, feature: str, *, receipt_sha256: str,
+                          workspace_root: Path, repo: str) -> dict[str, Any]:
+    """Register a move only against the snapshot proved by the current receipt."""
+    from workspace import load_registry
+
+    repo_root, workspace_root, feature = repo_root.resolve(), workspace_root.resolve(), feature_name(feature)
+    with ledger_lock(workspace_root, feature):
+        spec_text, repositories = _archive_repositories(workspace_root, feature, repo, repo_root)
+        directory = _child_state_dir(repo_root, feature)
+        prior = _child_archive_record(repo_root, feature)
+        if prior is not None:
+            if prior["root_receipt_sha256"] != receipt_sha256:
+                raise AdaptiveError("child is already archived under a different receipt; history is immutable")
+            return prior
+        if os.path.lexists(directory / "archive.json"):
+            raise AdaptiveError("child archive history is invalid; refusing to overwrite it")
+        receipt = validate_adaptive_receipt(workspace_root, feature, registry=load_registry(workspace_root),
+                                           spec_text=spec_text, repositories_spec=repositories)
+        if not receipt["evidence_ready"] or receipt["receipt_sha256"] != receipt_sha256:
+            raise AdaptiveError("child archive must use the valid current sealed root receipt")
+        status = _current_receipt_evidence(workspace_root, feature, spec_text, _read_ledger(workspace_root, feature), receipt)
+        if not status["ok"]:
+            raise AdaptiveError("child archive evidence is stale: " + "; ".join(status["gaps"] + status["superseded"]))
+        completed = repo_root / "docs" / "specs" / "completed" / feature
+        active = repo_root / "docs" / "specs" / "active" / feature
+        if os.path.lexists(active) or completed.is_symlink() or not completed.is_dir():
+            raise AdaptiveError("cannot record archive before the child artifacts are moved")
+        item = next(item for item in repositories if item["repo"] == repo)
+        spec = _assert_child_binding(completed / "spec.md", feature, repo, spec_text, item["contract_refs"])
+        if spec["status"] != "completed":
+            raise AdaptiveError("child spec.md must say completed before recording archive")
+        validate_thin_receipt(completed / RECEIPT_FILENAME, feature, repo, receipt_sha256)
+        snapshot = next(item for item in receipt["repo_snapshots"] if item["repo"] == repo)
+        if "head" not in snapshot or not _matches_snapshot(repo_root, feature, snapshot):
+            raise AdaptiveError("child content differs from the sealed snapshot; refusing to freeze current drift")
+        value = {"feature": feature, "repo": str(repo_root), "status": "moved",
+                 "root_receipt_sha256": receipt_sha256, "snapshot_sha256": snapshot["digest"],
+                 "snapshot": {key: snapshot[key] for key in ("base", "head", "digest")}}
         try:
-            value["snapshot_sha256"] = repo_snapshot_digest(repo_root, feature, base)
-        except WorkflowError:
-            value["snapshot_sha256"] = ""
-    try:
-        atomic_write_text(
-            directory / "archive.json",
-            json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            mode=0o600,
-        )
-    except AtomicWriteError as exc:
-        raise AdaptiveError("cannot record child archive state") from exc
-    return value
+            directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+        except OSError as exc:
+            raise AdaptiveError("cannot create child archive state") from exc
+        _write_archive_state(directory / "archive.json", value)
+        return value
 
 
-def record_delivery_choice(
-    repo_root: Path, feature: str, *, choice: str
-) -> dict[str, Any]:
-    """Record the user's final delivery choice for one archived child."""
-    if choice not in {"delivered", "deferred", "cancelled"}:
+def record_delivery_choice(repo_root: Path, feature: str, *, choice: str,
+                           workspace_root: Path, repo: str) -> dict[str, Any]:
+    """Record the user's terminal delivery choice without rewriting history."""
+    if choice not in DELIVERY_CHOICES:
         raise AdaptiveError(f"delivery choice {choice} is invalid")
-    directory = _child_state_dir(repo_root, feature)
-    if not _child_archive_recorded(repo_root, feature):
-        raise AdaptiveError(
-            "delivery choice can only be recorded after the child archive"
-        )
-    value = {
-        "feature": feature_name(feature),
-        "repo": str(repo_root.resolve()),
-        "choice": choice,
-        "status": choice,
-    }
-    try:
-        atomic_write_text(
-            directory / "delivery.json",
-            json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            mode=0o600,
-        )
-    except AtomicWriteError as exc:
-        raise AdaptiveError("cannot record delivery choice") from exc
-    return value
+    repo_root, workspace_root, feature = repo_root.resolve(), workspace_root.resolve(), feature_name(feature)
+    with ledger_lock(workspace_root, feature):
+        _archive_repositories(workspace_root, feature, repo, repo_root)
+        state = child_delivery_state(repo_root, feature, "", repo=repo)
+        if state["state"] != "completed" or not state["content_unchanged"]:
+            raise AdaptiveError("delivery choice can only be recorded after the child archive with unchanged content")
+        previous = state["delivery_choice"]
+        if previous != "pending" and previous != choice:
+            raise AdaptiveError("child already has a terminal delivery choice; history is immutable")
+        value = {"feature": feature, "repo": str(repo_root), "choice": choice, "status": choice,
+                 "root_receipt_sha256": state["frozen_receipt_sha256"]}
+        if previous == "pending":
+            _write_archive_state(_child_state_dir(repo_root, feature) / "delivery.json", value)
+        return value
 
 
 def delivery_verdict(root: Path, feature: str, *, state: str = "active") -> dict[str, Any]:
@@ -1984,11 +2269,10 @@ def delivery_verdict(root: Path, feature: str, *, state: str = "active") -> dict
       answered; only the root move remains.
     - ``archived``: the root itself is archived and its frozen receipt holds.
 
-    Reassessment P1-4: moved children are validated against the frozen
-    receipt they were archived under, and only pending (not yet moved)
-    scope is compared against the current root receipt. A root whose Spec
-    already says ``completed`` while its directory is still active is the
-    interrupted-before-move state and resolves to ``root_archivable``.
+    Until the root moves, every child must agree with the current receipt's
+    frozen scope; completed children additionally retain their original
+    archive binding. A root whose active Spec already says ``completed``
+    is an interrupted move, not a reason to bypass the latest evidence.
     """
     root = root.resolve()
     from workspace import load_registry, validate_workspace_overview
@@ -2003,7 +2287,9 @@ def delivery_verdict(root: Path, feature: str, *, state: str = "active") -> dict
     root_status = str(spec.get("status"))
     if state == "completed":
         stage = "completed"
-    elif root_status in {"planning", "ready", "applying"}:
+    elif root_status == "planning":
+        stage = "propose"
+    elif root_status in {"ready", "applying"}:
         stage = "apply"
     else:
         stage = "archive"
@@ -2023,34 +2309,49 @@ def delivery_verdict(root: Path, feature: str, *, state: str = "active") -> dict
             issues.append(str(exc))
 
     children: dict[str, Any] = {}
+    expected_snapshots = {} if receipt is None else {item["repo"]: item for item in receipt["repo_snapshots"]}
     for item in overview["repositories"]:
         repo = str(item["repo"])
-        children[repo] = child_delivery_state(
-            Path(str(item["path"])), feature, receipt_sha256 or ""
-        )
+        repo_root = Path(str(item["path"]))
+        child = child_delivery_state(repo_root, feature, receipt_sha256 or "", repo=repo,
+                                    historical=state == "completed", expected_snapshot=expected_snapshots.get(repo))
+        if state != "completed" and receipt is not None and (child["state"] == "active" or child.get("archive_recoverable")):
+            child_state = "completed" if child.get("archive_recoverable") else "active"
+            try:
+                child_spec = _assert_child_binding(repo_root / "docs" / "specs" / child_state / feature / "spec.md",
+                                                  feature, repo, spec_text, item["contract_refs"])
+                if child_spec["status"] not in {"implemented", "completed"}:
+                    raise AdaptiveError("child handoff is present but implementation is not completed")
+            except WorkflowError as exc:
+                child = {"state": "invalid", "reason": str(exc)}
+        children[repo] = child
     invalid = {
         repo: child["reason"]
-        for repo, child in children.items() if child["state"] == "invalid"
+        for repo, child in children.items() if child["state"] in {"invalid", "missing"}
+        and not child.get("archive_recoverable")
     }
 
     if state == "completed":
-        if receipt is None:
-            return {"phase": "invalid", "issues": issues, "children": children,
-                    "ready": False}
-        if not receipt["evidence_ready"]:
-            return {"phase": "invalid",
-                    "issues": receipt["reasons"] or issues,
-                    "children": children, "ready": False}
-        if invalid:
-            return {"phase": "invalid",
-                    "issues": [f"{repo}: {reason}" for repo, reason in sorted(invalid.items())],
-                    "children": children, "ready": False}
+        for repo, child in children.items():
+            if child["state"] != "completed" or child.get("delivery_choice") not in DELIVERY_CHOICES:
+                issues.append(f"{repo}: {child.get('reason') or 'requires a valid completed archive and terminal delivery choice'}")
+        if receipt is not None:
+            issues.extend(receipt["reasons"])
+            if receipt["receipt_version"] == ADAPTIVE_RECEIPT_VERSION:
+                authorization = _read_ledger(root, feature).get("root_archive", {})
+                expected = {"status": "committed", **_root_archive_facts(receipt, children)}
+                if authorization != expected:
+                    issues.append("root archive was not atomically authorized with these children and choices")
+        if receipt is None or issues:
+            return {"phase": "invalid", "issues": issues, "children": children, "ready": False,
+                    "delivery_receipt": receipt}
         return {"phase": ARCHIVED, "issues": [], "children": children,
                 "ready": True, "delivery_receipt": receipt}
 
     if root_status not in {"implemented", "completed"} or receipt is None:
-        return {"phase": NEEDS_APPLY, "issues": issues, "children": children,
-                "ready": False}
+        has_receipt = os.path.lexists(spec_path.with_name(RECEIPT_FILENAME))
+        phase = NEEDS_REVALIDATION if root_status in {"implemented", "completed"} and has_receipt else NEEDS_APPLY
+        return {"phase": phase, "issues": issues, "children": children, "ready": False}
 
     # An archived child whose own content drifted can no longer reuse its
     # frozen evidence: block explicitly instead of silently moving on.
@@ -2067,42 +2368,23 @@ def delivery_verdict(root: Path, feature: str, *, state: str = "active") -> dict
     pending_repos = sorted(
         repo for repo, child in children.items() if child["state"] != "completed"
     )
-    stale: list[str] = []
-    missing: list[str] = []
+    stale = []
     if not moved:
-        # Snapshot and supersession checks cover the pending scope only: an
-        # already-moved child keeps its frozen evidence.
-        pending_items = [
-            item for item in overview["repositories"]
-            if str(item["repo"]) in set(pending_repos)
-        ]
-        current, missing = collect_snapshots(root, feature, pending_items)
+        current, missing = collect_snapshots(root, feature, overview["repositories"])
         if missing:
-            reasons.append(
-                "repos without a first baseline: " + ", ".join(sorted(missing))
-            )
+            reasons.append("repos without a first baseline: " + ", ".join(sorted(missing)))
         recorded = {item["repo"]: item for item in receipt["repo_snapshots"]}
-        stale = sorted(
-            item["repo"] for item in current
-            if item["repo"] not in recorded
-            or recorded[item["repo"]]["digest"] != item["digest"]
-        )
+        for item in current:
+            repo = item["repo"]
+            path = registry[repo]
+            if item["base"] != recorded[repo]["base"] or not _matches_snapshot(path, feature, recorded[repo]):
+                stale.append(repo)
         if stale:
-            reasons.append(
-                "snapshots drifted since evidence was recorded: " + ", ".join(stale)
-            )
-        # Supersession (reassessment P1-1): a newer failing check or REJECT
-        # review on the same frozen snapshot blocks an unfinished archive.
-        if not stale and not missing and pending_items:
-            _, acceptances = receipt_contract_refs(spec_text)
-            full, _ = collect_snapshots(root, feature, overview["repositories"])
-            status = evidence_status(
-                acceptances=acceptances,
-                required_risks=required_focus_risks(spec_text),
-                ledger=_read_ledger(root, feature),
-                scope=snapshot_digest(full),
-            )
-            reasons.extend(status["superseded"])
+            reasons.append("snapshots drifted since evidence was recorded: " + ", ".join(sorted(stale)))
+    # An active root always has a remaining approval boundary, even if only
+    # the root move or a delivery choice remains.
+    status = _current_receipt_evidence(root, feature, spec_text, _read_ledger(root, feature), receipt)
+    reasons.extend(status["superseded"] + status["gaps"])
     if invalid:
         reasons.extend(
             f"{repo}: {reason}" for repo, reason in sorted(invalid.items())
@@ -2128,6 +2410,86 @@ def delivery_verdict(root: Path, feature: str, *, state: str = "active") -> dict
             "ready": True, "pending_repos": [], "delivery_receipt": receipt}
 
 
+def _root_archive_facts(receipt: dict[str, Any], children: dict[str, Any]) -> dict[str, Any]:
+    return {"receipt_sha256": receipt["receipt_sha256"],
+            "children": {repo: {key: child.get(key) for key in
+                         ("frozen_receipt_sha256", "frozen_snapshot", "delivery_choice")}
+                         for repo, child in children.items()}}
+
+
+def finalize_root_archive(root: Path, feature: str) -> dict[str, Any]:
+    """Authorize and move the root under the lock shared by evidence writers."""
+    root, feature = root.resolve(), feature_name(feature)
+    active = root / "docs" / "specs" / "active" / feature
+    completed = active.parent.parent / "completed" / feature
+    with ledger_lock(root, feature):
+        if os.path.lexists(completed):
+            if os.path.lexists(active):
+                raise AdaptiveError("Workspace root exists in both active and completed")
+            verdict = delivery_verdict(root, feature, state="completed")
+            if verdict["phase"] == ARCHIVED:
+                return verdict
+            message = "root archive was not atomically authorized with these children and choices"
+            if verdict["issues"] == [message] and verdict.get("delivery_receipt"):
+                ledger = _read_ledger(root, feature)
+                receipt = verdict["delivery_receipt"]
+                facts = _root_archive_facts(receipt, verdict["children"])
+                if ledger.get("root_archive") == {"status": "prepared", **facts}:
+                    spec_text = read_regular(completed / "spec.md", "workspace spec.md")
+                    evidence = _current_receipt_evidence(root, feature, spec_text, ledger, receipt)
+                    if evidence["ok"] and all(
+                        _matches_snapshot(Path(item["path"]), feature, snapshot)
+                        for item, snapshot in zip(receipt["repositories"], receipt["repo_snapshots"])
+                    ):
+                        ledger["root_archive"]["status"] = "committed"
+                        _write_ledger(root, feature, ledger)
+                        return delivery_verdict(root, feature, state="completed")
+            raise AdaptiveError("invalid completed Workspace archive: " + "; ".join(verdict["issues"]))
+        verdict = delivery_verdict(root, feature)
+        if verdict["phase"] != ROOT_ARCHIVABLE:
+            raise AdaptiveError("Workspace root cannot move: " + ("; ".join(verdict["issues"]) or verdict["phase"]))
+        if completed.parent.is_symlink() or not completed.parent.is_dir():
+            raise AdaptiveError("completed Workspace destination is unsafe or missing")
+        spec_path = active / "spec.md"
+        current = read_regular(spec_path, "workspace spec.md")
+        _, lines, end = frontmatter(current, "workspace spec.md")
+        for index in range(1, end):
+            if re.match(r"^status\s*:", lines[index]):
+                lines[index] = "status: completed\n"
+                break
+        ledger = _read_ledger(root, feature)
+        try:
+            atomic_write_text(spec_path, "".join(lines))
+        except AtomicWriteError as exc:
+            raise AdaptiveError("cannot record Workspace root completed status") from exc
+        authorization = _root_archive_facts(verdict["delivery_receipt"], verdict["children"])
+        ledger["root_archive"] = {"status": "prepared", **authorization}
+        _write_ledger(root, feature, ledger)
+        try:
+            active.rename(completed)
+        except OSError as exc:
+            raise AdaptiveError("Workspace root move was interrupted; retry workspace-finalize-archive") from exc
+        ledger["root_archive"]["status"] = "committed"
+        _write_ledger(root, feature, ledger)
+        return delivery_verdict(root, feature, state="completed")
+
+
+def _current_receipt_evidence(root: Path, feature: str, spec_text: str, ledger: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
+    status = evidence_status(acceptances=receipt_contract_refs(spec_text)[1],
+                             required_risks=required_focus_risks(spec_text), ledger=ledger,
+                             scope=receipt["snapshot_digest_sha256"], spec_text=spec_text,
+                             root=root, feature=feature)
+    if status["ok"]:
+        current_ids = {item["id"] for records in status["checks"].values() for item in records}
+        current_ids.update([status["primary"]["id"], *(item["id"] for item in status["focused"].values())])
+        referenced_ids = {item["record"] for item in receipt["verification_checks"]}
+        referenced_ids.update([receipt["review"]["id"], *(item["id"] for item in receipt["focused_rereviews"])])
+        if current_ids != referenced_ids:
+            status["ok"] = False
+            status["superseded"].append("receipt does not reference the latest passing evidence; re-seal it")
+    return status
+
+
 # ---------------------------------------------------------------------------
 # Receipt sealing: the document is derived from ledger facts
 # ---------------------------------------------------------------------------
@@ -2135,57 +2497,73 @@ def delivery_verdict(root: Path, feature: str, *, state: str = "active") -> dict
 
 def _latest(ledger: dict[str, Any], kind: str, **match: Any) -> dict[str, Any] | None:
     """Latest sealed record of a kind matching every field, by numeric id."""
-    candidates: list[tuple[int, dict[str, Any]]] = []
+    candidates: list[tuple[int, str]] = []
     for key, record in ledger["records"].items():
         if not isinstance(record, dict) or record.get("kind") != kind:
             continue
         if any(record.get(field) != value for field, value in match.items()):
             continue
         try:
-            candidates.append((int(key.split("-", 1)[1]), record))
+            candidates.append((int(key.split("-", 1)[1]), key))
         except (IndexError, ValueError):
-            continue
+            raise AdaptiveError(f"invalid {kind} identifier in the adaptive ledger") from None
     if not candidates:
         return None
-    return max(candidates, key=lambda item: item[0])[1]
+    identifier = max(candidates, key=lambda item: item[0])[1]
+    return _record(ledger, identifier, kind)
 
 
-def _latest_review(
-    ledger: dict[str, Any], *, risk: str | None
-) -> dict[str, Any] | None:
-    """Latest review record; ``risk=None`` selects only the primary review."""
-    candidates: list[tuple[int, dict[str, Any]]] = []
-    for key, record in ledger["records"].items():
-        if not isinstance(record, dict) or record.get("kind") != "review":
-            continue
-        if risk is None and record.get("risk") is not None:
-            continue
-        if risk is not None and record.get("risk") != risk:
-            continue
-        try:
-            candidates.append((int(key.split("-", 1)[1]), record))
-        except (IndexError, ValueError):
-            continue
-    if not candidates:
-        return None
-    return max(candidates, key=lambda item: item[0])[1]
+def _latest_check(ledger: dict[str, Any], **match: Any) -> dict[str, Any] | None:
+    machine = _latest(ledger, "check", **match)
+    manual = _latest(ledger, "manual_check", **match)
+    candidates = [item for item in (machine, manual) if item is not None]
+    return max(candidates, default=None, key=lambda item: int(item["id"].split("-", 1)[1]))
 
 
-def _latest_check(
-    ledger: dict[str, Any], ac: str
-) -> dict[str, Any] | None:
-    """Latest check record for an AC across machine and manual evidence.
+def _evidence_record_issue(record: dict[str, Any], *, scope: str, binding: dict[str, str]) -> str | None:
+    if record.get("scope_sha256") != scope or any(record.get(key) != value for key, value in binding.items()):
+        return "evidence was recorded against a different snapshot or contract/check plan version"
+    return None
 
-    Numeric record ids order the two kinds together, so a later failing
-    machine run supersedes an earlier manual confirmation and vice versa.
-    """
-    machine = _latest(ledger, "check", ac=ac)
-    manual = _latest(ledger, "manual_check", ac=ac)
-    if machine is None:
-        return manual
-    if manual is None:
-        return machine
-    return machine if int(machine["id"].split("-")[1]) > int(manual["id"].split("-")[1]) else manual
+
+def _proof_issue(root: Path, feature: str, record: dict[str, Any]) -> str | None:
+    proof = record.get("attestation")
+    try:
+        payload = {"schema_version": 1, "feature": feature, "workspace_sha256": _workspace_identity(root),
+                   "sequence": _attestation_sequence(proof), **{key: record.get(key) for key in
+                   ("scope_sha256", "contract_sha256", "check_plan_sha256")}}
+        if record["kind"] == "review":
+            payload.update({key: record.get(key) for key in ("mode", "verdict", "reviewer", "source", "risk")})
+            _verify_review_attestation(proof, payload)
+        else:
+            payload.update({key: record.get(key) for key in
+                            ("ac", "repo", "command_sha256", "environment", "exit_code", "output_sha256")})
+            _verify_attestation(proof, payload, "HELIXHARNESS_CHECK_PUBLIC_KEY")
+    except AdaptiveError as exc:
+        return str(exc)
+    return None
+
+
+def _check_issue(record: dict[str, Any], *, scope: str, binding: dict[str, str], plan: dict[str, Any] | None) -> str | None:
+    problem = _evidence_record_issue(record, scope=scope, binding=binding)
+    if problem:
+        return problem
+    if record.get("plan_mismatch"):
+        return str(record["plan_mismatch"])
+    if record.get("snapshot_stable") is not True:
+        return "code or contract changed while the check ran; rerun on a stable snapshot"
+    if record.get("result") != "passed":
+        return f"latest recorded result is {record.get('result')}"
+    if plan and record.get("kind") != "check":
+        return "approved check requires machine evidence"
+    if _requires_external_check(plan) and not record.get("trusted_run"):
+        return "approved integration requires a trusted external run attestation"
+    return None
+
+
+def _review_issue(record: dict[str, Any], *, scope: str, binding: dict[str, str]) -> str | None:
+    return (_evidence_record_issue(record, scope=scope, binding=binding)
+            or (None if record.get("verdict") == "APPROVE" else f"verdict is {record.get('verdict')}"))
 
 
 def evidence_status(
@@ -2194,74 +2572,58 @@ def evidence_status(
     required_risks: set[str],
     ledger: dict[str, Any],
     scope: str,
+    spec_text: str,
+    root: Path,
+    feature: str,
 ) -> dict[str, Any]:
-    """One rule for whether the sealed evidence currently proves delivery.
-
-    Reassessment P1-1: sealing and every delivery entry point must agree on
-    whether evidence has been superseded. For each required item this takes
-    the *latest* ledger record, so a newer failing check or REJECT review on
-    the same frozen snapshot blocks an older pass; only a subsequent passing
-    revalidation or re-review restores it. Nothing here depends on which
-    records an already-sealed receipt happens to reference.
-    """
-    gaps: list[str] = []
-    superseded: list[str] = []
-    checks: dict[str, dict[str, Any]] = {}
+    """One rule for latest evidence at each requirement of a frozen input."""
+    gaps, superseded = [], []
+    checks: dict[str, list[dict[str, Any]]] = {}
+    binding = _evidence_binding(spec_text)
+    version = {"scope_sha256": scope, **binding}
+    plans = approved_check_plan(spec_text)
     for ac in sorted(acceptances):
-        record = _latest_check(ledger, ac)
-        if record is None:
-            gaps.append(f"{ac}: no recorded check")
-            continue
-        if record.get("plan_mismatch"):
-            superseded.append(f"{ac}: {record['plan_mismatch']}")
-            continue
-        if record.get("result") != "passed":
-            superseded.append(f"{ac}: latest recorded result is {record.get('result')}")
-            continue
-        if record.get("snapshot_stable") is False:
-            superseded.append(
-                f"{ac}: code changed while the check ran; rerun it on a stable snapshot"
-            )
-            continue
-        if record.get("scope_sha256") != scope:
-            superseded.append(f"{ac}: evidence was recorded against an older snapshot")
-            continue
-        checks[ac] = record
-    primary = _latest_review(ledger, risk=None)
+        plan = plans.get(ac)
+        checks[ac] = []
+        for repo in plan["repos"] if plan else [None]:
+            label = f"{ac}/{repo}" if repo else ac
+            match = {"ac": ac, **version, **({"repo": repo} if repo else {})}
+            record = _latest_check(ledger, **match)
+            if record is None:
+                manual = _latest(ledger, "manual_check", ac=ac, **version)
+                prior = _latest_check(ledger, ac=ac, **binding, **({"repo": repo} if repo else {}))
+                if prior is not None and prior.get("snapshot_stable") is False:
+                    gap = "code changed while the check ran; rerun on a stable snapshot"
+                elif manual and plan:
+                    gap = "approved check requires machine evidence"
+                else:
+                    gap = "no recorded check for the current snapshot and contract/check plan version"
+                gaps.append(f"{label}: {gap}")
+                continue
+            issue = _check_issue(record, scope=scope, binding=binding, plan=plan)
+            if not issue and _requires_external_check(plan):
+                issue = _proof_issue(root, feature, record)
+            if issue:
+                superseded.append(f"{label}: {issue}")
+            else:
+                checks[ac].append(record)
+    primary = _latest(ledger, "review", risk=None, **version)
     if primary is None:
-        gaps.append("no independent review recorded")
-    elif primary.get("scope_sha256") != scope:
-        superseded.append("independent review does not cover the current snapshot")
-    elif primary.get("verdict") != "APPROVE":
-        superseded.append(f"independent review verdict is {primary.get('verdict')}")
-    focused: dict[str, dict[str, Any]] = {}
-    for risk in sorted(required_risks):
-        record = _latest_review(ledger, risk=risk)
+        gaps.append("no independent review recorded for the current snapshot and contract/check plan version")
+    elif (issue := _proof_issue(root, feature, primary) or _review_issue(primary, scope=scope, binding=binding)) is not None:
+        superseded.append(f"independent review {issue}")
+    focused = {}
+    for risk in sorted(FOCUSED_RISKS):
+        record = _latest(ledger, "review", risk=risk, **version)
         if record is None:
-            gaps.append(f"required focused re-review missing: {risk}")
-        elif record.get("scope_sha256") != scope:
-            superseded.append(f"focused re-review {risk} covers an older snapshot")
-        elif record.get("verdict") != "APPROVE":
-            superseded.append(f"focused re-review {risk} verdict is {record.get('verdict')}")
+            if risk in required_risks:
+                gaps.append(f"required focused re-review missing: {risk}")
+        elif (issue := _proof_issue(root, feature, record) or _review_issue(record, scope=scope, binding=binding)) is not None:
+            superseded.append(f"focused re-review {risk} {issue}")
         else:
             focused[risk] = record
-    for record in sorted(
-        (value for value in ledger["records"].values()
-         if isinstance(value, dict) and value.get("kind") == "review" and value.get("risk")),
-        key=lambda item: item["id"],
-    ):
-        if record.get("scope_sha256") == scope and record.get("verdict") == "APPROVE":
-            focused.setdefault(str(record["risk"]), record)
-    return {
-        "ok": not gaps and not superseded,
-        "gaps": gaps,
-        "superseded": superseded,
-        "checks": checks,
-        "primary": primary if primary is not None and not any(
-            item.startswith("independent review") for item in superseded
-        ) else None,
-        "focused": focused,
-    }
+    return {"ok": not gaps and not superseded, "gaps": gaps, "superseded": superseded,
+            "checks": checks, "primary": primary, "focused": focused}
 
 
 def seal_receipt(
@@ -2276,10 +2638,6 @@ def seal_receipt(
     """
     root = root.resolve()
     feature = feature_name(feature)
-    spec_text = read_regular(
-        root / "docs" / "specs" / "active" / feature / "spec.md", "workspace spec.md"
-    )
-    contracts, acceptances = receipt_contract_refs(spec_text)
     with ledger_lock(root, feature):
         ledger = _read_ledger(root, feature)
         # Repair an interrupted amendment before deriving anything.
@@ -2288,12 +2646,27 @@ def seal_receipt(
             root / "docs" / "specs" / "active" / feature / RECEIPT_FILENAME,
             ledger.setdefault("receipt_revisions", []),
         )
+        spec_text = _active_evidence_spec(root, feature)
+        repositories = _evidence_repos(root, spec_text, repositories)
+        contracts, acceptances = receipt_contract_refs(spec_text)
         snapshots, missing = collect_snapshots(root, feature, repositories)
         if missing:
             raise AdaptiveError(
                 "cannot seal the receipt before first baselines exist for: "
                 + ", ".join(sorted(missing))
             )
+        for item in repositories:
+            path = Path(item["path"])
+            archive = _child_archive_record(path, feature)
+            if archive is not None and not _child_content_matches(path, feature, archive):
+                return {"feature": feature, "sealed": False,
+                        "gaps": [f"{item['repo']}: archived child changed; explicit disposition required"]}
+            if archive is None:
+                try:
+                    _assert_child_binding(path / "docs" / "specs" / "active" / feature / "spec.md", feature,
+                                          item["repo"], spec_text, item["contract_refs"])
+                except WorkflowError as exc:
+                    return {"feature": feature, "sealed": False, "gaps": [str(exc)]}
         scope = snapshot_digest(snapshots)
         required = required_focus_risks(spec_text)
         # Same rule as every delivery entry point (reassessment P1-1): the
@@ -2301,14 +2674,15 @@ def seal_receipt(
         # failing check on this snapshot blocks an older pass.
         status = evidence_status(
             acceptances=acceptances, required_risks=required,
-            ledger=ledger, scope=scope,
+            ledger=ledger, scope=scope, spec_text=spec_text, root=root, feature=feature,
         )
         gaps = list(status["gaps"]) + list(status["superseded"])
         if gaps:
             return {"feature": feature, "sealed": False, "gaps": gaps,
                     "superseded": list(status["superseded"]),
                     "snapshot_digest_sha256": scope}
-        check_rows: list[tuple[str, dict[str, Any]]] = sorted(status["checks"].items())
+        check_rows = [(ac, record) for ac, records in sorted(status["checks"].items()) for record in records]
+        plans = approved_check_plan(spec_text)
         primary = status["primary"]
         focused_rows = list(status["focused"].values())
         lines: list[str] = [
@@ -2318,6 +2692,7 @@ def seal_receipt(
             "workspace_mode: adaptive",
             f"receipt_version: {ADAPTIVE_RECEIPT_VERSION}",
             f"contract_sha256: {contract_binding_digest(spec_text)}",
+            f"check_plan_sha256: {check_plan_digest(spec_text)}",
             "---",
             "# Workspace delivery receipt",
             "",
@@ -2337,23 +2712,24 @@ def seal_receipt(
             "",
             "## Repo Snapshots",
             "",
-            "| Repo | First Baseline | Snapshot SHA256 |",
-            "|---|---|---|",
+            "| Repo | First Baseline | Sealed HEAD | Snapshot SHA256 |",
+            "|---|---|---|---|",
         ]
         for item in snapshots:
             lines.append(
-                f"| {item['repo']} | {item['base']} | {item['digest']} |"
+                f"| {item['repo']} | {item['base']} | {item['head']} | {item['digest']} |"
             )
         lines += [
             "",
             "## Verification",
             "",
-            "| AC | Evidence | Record |",
-            "|---|---|---|",
+            "| AC | Check Repo | Evidence | Record |",
+            "|---|---|---|---|",
         ]
         for ac, record in check_rows:
             kind = "manual" if record["kind"] == "manual_check" else "machine"
-            lines.append(f"| {ac} | {kind} | {record['id']} |")
+            repo = record["repo"] if ac in plans else "—"
+            lines.append(f"| {ac} | {repo} | {kind} | {record['id']} |")
         lines += [
             "",
             "## Review",
@@ -2494,7 +2870,7 @@ def validate_adaptive_child(
     )
     from workspace import _global_constraint_digest
 
-    expected_clause = clause_digest(spec_clauses(root_spec_text), refs)
+    expected_clause = clause_digest(spec_clauses(root_spec_text), refs, repo=repo)
     expected_global = _global_constraint_digest(root_spec_text)
     if spec.get("workspace_clause_sha256") != expected_clause:
         raise AdaptiveError(
