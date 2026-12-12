@@ -64,17 +64,40 @@ completed 根目录仍必须只包含 `spec.md`。Workspace 根不是 Git repo �
 
 本流程不生成根 `tasks.md`、根 `verify-report.md`、`repo-plan.yaml` 或任何额外状态工件。根 Spec 的最终 move 与子仓 completed receipts 共同构成 Workspace Archive 的恢复事实。
 
-## 5. Adaptive 模式：按交付回执归档（v1）
+## 5. Adaptive 模式：按交付判定归档
 
 `workspace_mode: adaptive` 的需求归档前执行：
 
 ```bash
 {helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-archive-preflight --feature "{feature}"
+{helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-delivery-verdict --feature "{feature}"
 ```
 
-门禁要求：根 Spec 为 `implemented|completed`；交付回执已通过确定性校验（模式、仓库身份、契约条款绑定、每条必需 `AC-NN` 的真实结果、独立评审结论与快照覆盖一致）；每个子仓 `docs/specs/{active|completed}/{feature}/` 下存在身份一致的 spec 与薄回执。已 completed 的子仓只校验并跳过，不重开已归档仓。
+归档与 Apply、Router、`--loop`、`status` 消费同一个只读 `delivery_phase`，不靠「预检未抛异常」推断可归档：
 
-- 逐仓把 `docs/specs/active/{feature}/`（含 spec、tasks 与薄回执）移动到 `completed/`；中断重跑时独立核对已移动仓，不重复归档、不绕过仍待用户确认的交付选择，根最后收口。
-- 所有子仓完成后，把根 Spec 状态更新为 `completed`，将 `docs/specs/active/{feature}/`（spec.md 与 delivery-receipt.md）原子移动到 `completed/`，再执行 `workspace-completed-preflight`；completed 根目录必须只包含这两个文件。
-- 有影响的评审后改动必须返回 Adaptive Apply 的补验路径并更新回执后重新归档，无需翻回逐仓双轴。
-- Workspace 根不是 Git repo 时不伪造 commit、HEAD 或 push；`--commit`/`--no-commit` 与推送授权仍由各子仓按现有授权边界处理。
+- `needs_apply` / `needs_revalidation`：不得开始移动任何仓，返回 Adaptive Apply。
+- `archive_in_progress`：证据有效，可开始或续跑**逐仓**归档；根不可移动。
+- `root_archivable`：全部子仓已归档且交付选择已答，只剩移动根。
+- `archived`：根已归档。
+
+**区分三件事，不用目录存在当完成信号：** 工件已移动（`record-child-archived`）、交付选项已处理（`workspace-delivery-choice`）、根可移动（`root_movable=true`）。
+
+逐仓流程：把 `docs/specs/active/{feature}/` 原子移动到 `completed/`，然后立即登记：
+
+```bash
+{helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-child-archived --feature "{feature}" --repo "{repo}" --receipt-sha256 "{root_receipt_sha256}"
+```
+
+交付选择（提交/推送授权，按各仓精确 scope）得到真实回答后登记：
+
+```bash
+{helix_python} "{plugin_root}/scripts/workspace.py" --workspace-root "{workspace_root}" workspace-delivery-choice --feature "{feature}" --repo "{repo}" --choice "delivered|deferred|cancelled"
+```
+
+恢复与校验：
+
+- active 与 completed 子仓统一校验 Spec 身份、归档状态、薄回执内容及其绑定的根回执版本。薄回执缺失、仓库身份错误、主审或专项 `REJECT` 均不通过。
+- 中断重跑时独立核对已移动且已登记的仓并跳过，不重复归档、不绕过仍待用户确认的交付选择；未登记的移动不视为完成。
+- 变更影响已归档仓且无法安全复用其冻结证据时报告阻断并要求明确处置，不自动重开或改写历史。
+
+所有子仓 `completed` 且交付选择已答、`root_movable=true` 后，把根 Spec 状态更新为 `completed`，将 `docs/specs/active/{feature}/`（spec.md 与 delivery-receipt.md）原子移动到 `completed/`，再执行 `workspace-completed-preflight`。该预检尊重内层判定：回执证据无效时根归档失败，不返回 `ready=true`。completed 根目录必须只包含这两个文件。Workspace 根不是 Git repo 时不伪造 commit、HEAD 或 push；`--commit`/`--no-commit` 与推送授权仍按各仓现有授权边界处理。

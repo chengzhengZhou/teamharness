@@ -17,10 +17,12 @@ from cli_stdio import configure_utf8_stdio
 
 try:
     import workflow as lifecycle
+    import adaptive
     from workflow import (
         WorkflowError,
         ReviewScopeDrift,
         archive_preflight,
+        artifact_receipt,
         completed_archive_preflight,
         feature_name,
         markdown_table_rows,
@@ -29,13 +31,14 @@ try:
         spec_receipt,
         validate_tasks,
     )
-    import adaptive
 except ImportError:  # pragma: no cover
     from scripts import workflow as lifecycle
+    from scripts import adaptive
     from scripts.workflow import (
         WorkflowError,
         ReviewScopeDrift,
         archive_preflight,
+        artifact_receipt,
         completed_archive_preflight,
         feature_name,
         markdown_table_rows,
@@ -44,7 +47,6 @@ except ImportError:  # pragma: no cover
         spec_receipt,
         validate_tasks,
     )
-    from scripts import adaptive
 
 
 REPO_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -810,43 +812,102 @@ def _adaptive_execution_plan(
     """Plan adaptive execution without dispatching per-repo Single Apply.
 
     Repositories stay the write and archive boundary; the main agent works
-    across repos in one context. Propose still generates each repo's bound
-    spec/tasks via the normal dispatch contract. Apply and archive consume
-    the versioned delivery receipt instead of per-repo dual-axis evidence.
+    across repos in one context. Propose generates each repo's clause-bound
+    spec/tasks. Apply and Archive both consume the single read-only
+    delivery verdict so every entry point agrees on the next step.
     """
     if command == "propose":
-        # Reuse the strict planning contract: one bound Single Propose per
-        # repo keeps identity, write domains, and the root contract fixed.
         return _adaptive_propose_plan(overview, resolved_root, feature)
+    verdict = adaptive.delivery_verdict(resolved_root, feature)
+    repo_results = {
+        repo: {key: value for key, value in child.items()}
+        for repo, child in verdict["children"].items()
+    }
+    common: dict[str, Any] = {
+        **overview,
+        "command": command,
+        "execution": "adaptive_main_agent",
+        "jobs": [],
+        "repo_results": repo_results,
+        "delivery_phase": verdict["phase"],
+        "issues": verdict["issues"],
+        "ready": bool(verdict["ready"]),
+        **({"delivery_receipt": verdict["delivery_receipt"]} if verdict.get("delivery_receipt") else {}),
+    }
     if command == "apply":
-        return _adaptive_apply_plan(overview, resolved_root, feature)
-    return _adaptive_archive_plan(
-        overview, resolved_root, feature, commit_option=commit_option
-    )
+        # Apply owns the receipt. It may resume while some children are
+        # already archived: those keep their frozen evidence and are not
+        # reopened; only pending scope is revalidated.
+        lease = adaptive.writer_lease_state(resolved_root, feature)
+        return {
+            **common,
+            "batches": [],
+            "writer_lease": lease,
+            "stale_snapshot_repos": verdict.get("stale_snapshot_repos", []),
+            "pending_repos": verdict.get("pending_repos", []),
+            "may_write": verdict["phase"] in {adaptive.NEEDS_APPLY, adaptive.NEEDS_REVALIDATION}
+            and lease.get("status") != "held",
+        }
+    # Archive: per-repo moves are allowed while evidence is valid; the root
+    # move requires ROOT_ARCHIVABLE.
+    batches = _execution_batches(overview["repositories"])
+    batches = list(reversed(batches))
+    pending = set(verdict.get("pending_repos", []))
+    batches = [
+        [repo for repo in batch if repo in pending]
+        for batch in batches
+    ]
+    batches = [batch for batch in batches if batch]
+    return {
+        **common,
+        "batches": batches,
+        "pending_repos": verdict.get("pending_repos", []),
+        "unanswered_delivery_repos": verdict.get("unanswered_delivery_repos", []),
+        "root_movable": verdict["phase"] == adaptive.ROOT_ARCHIVABLE,
+        **({"commit_option": commit_option} if commit_option else {}),
+    }
 
 
 def _adaptive_propose_plan(
     overview: dict[str, Any], resolved_root: Path, feature: str
 ) -> dict[str, Any]:
+    """Propose keeps one bound Single Propose per repo.
+
+    The binding is clause-level (assessment P1-3): each child stores the
+    digest of the root clauses it references plus the global-constraint
+    digest, so a change exclusive to one repo does not force unrelated
+    repos back through Propose.
+    """
     workspace_feature_root = (
         resolved_root / "docs" / "specs" / "active" / feature_name(feature)
     )
+    spec_text = read_regular(
+        workspace_feature_root / "spec.md", "workspace spec.md"
+    )
+    clauses = adaptive.spec_clauses(spec_text)
+    global_digest = _global_constraint_digest(spec_text)
     repo_results: dict[str, Any] = {}
     jobs: list[dict[str, Any]] = []
     for item in overview["repositories"]:
         repo = str(item["repo"])
         repo_root = Path(str(item["path"]))
-        revision = workspace_revision_context(
-            repo_root, feature, str(workspace_feature_root / "spec.md")
+        clause_set = adaptive.clause_digest(clauses, list(item["contract_refs"]))
+        revision = _adaptive_child_revision(
+            repo_root, feature, repo, clause_set, global_digest
         )
-        if revision is not None and not revision["required"] and revision["child_status"] != "planning":
-            repo_results[repo] = validate_tasks(repo_root, feature, "apply")
+        if not revision["required"]:
+            repo_results[repo] = {
+                "binding": "current",
+                "clause_sha256": clause_set,
+                "global_sha256": global_digest,
+                **_adaptive_child_status(repo_root, feature),
+            }
             continue
         arguments = f"{shlex.quote(feature)} {shlex.quote(str(workspace_feature_root / 'spec.md'))}"
         job_id = _repo_job_id("propose", repo)
         completion_check = {
-            "command": "validate-tasks",
-            "stage": "apply" if revision is not None and revision["required"] else "propose",
+            "command": "validate-adaptive-child",
+            "stage": "apply" if revision["started"] else "propose",
         }
         job: dict[str, Any] = {
             "arguments": arguments,
@@ -855,7 +916,7 @@ def _adaptive_propose_plan(
             "cwd": str(repo_root),
             "delegation_policy": "leaf",
             "depends_on": list(item["depends_on"]),
-            "expected_execution_scope": "single",
+            "expected_execution_scope": "adaptive_child",
             "expected_result": {
                 "job_id": job_id,
                 "repo": repo,
@@ -887,10 +948,13 @@ def _adaptive_propose_plan(
             "unavailable_fallback": "serial_inline_same_command_contract",
             "validation": completion_check,
             "write_scope": [str(repo_root)],
-            "workspace_contract_sha256": str(overview["spec_receipt_sha256"]),
+            "adaptive_binding": {
+                "clause_sha256": clause_set,
+                "global_sha256": global_digest,
+                "contract_refs": list(item["contract_refs"]),
+                "workspace_root": str(resolved_root),
+            },
         }
-        if revision is not None and revision["required"]:
-            job["workspace_revision"] = revision
         jobs.append(job)
     batches = _execution_batches(overview["repositories"])
     pending_repos = {job["repo"] for job in jobs}
@@ -905,273 +969,110 @@ def _adaptive_propose_plan(
     }
 
 
-def _adaptive_apply_plan(
-    overview: dict[str, Any], resolved_root: Path, feature: str
-) -> dict[str, Any]:
-    """The adaptive Apply plan: one main-agent context, no Single dispatch.
+def _global_constraint_digest(spec_text: str) -> str:
+    """Digest of the root sections that bind every participating repo.
 
-    This is the deliberate replacement for dispatching a complete Single
-    Apply per repo. The deterministic guard verifies that:
-    - the root contract is confirmed (status applying/implemented);
-    - a versioned delivery receipt exists once the root reaches implemented;
-    - every repo keeps identity and its first Git baseline recorded;
-    - repos with frozen single-repo plugin flows are rejected (strict path).
+    Compatibility/rollback, state ownership, stability/security and the
+    acceptance table are global constraints (proposal section 4.3): a
+    change there widens the impact to all repos.
     """
-    status = str(overview["status"])
-    repo_results: dict[str, Any] = {}
-    receipt_result: dict[str, Any] | None = None
-    if status == "implemented":
-        receipt_result = _adaptive_receipt_result(
-            resolved_root, feature, overview
+    sections: list[str] = []
+    for heading in (
+        "状态、数据归属与一致性",
+        "兼容、发布与回滚",
+        "稳定性、安全与可观测性",
+        "跨仓验收标准",
+        "已确认决策与非目标",
+    ):
+        match = re.search(
+            rf"(?ms)^##[ \t]+{re.escape(heading)}[ \t]*\n(.*?)(?=^##[ \t]+|\Z)",
+            spec_text,
         )
-    snapshot_by_repo: dict[str, dict[str, Any]] = {
-        str(item["repo"]): item
-        for item in (receipt_result or {}).get("repo_snapshots", [])
-    }
-    stale_repos: list[str] = []
-    for item in overview["repositories"]:
-        repo = str(item["repo"])
-        repo_root = Path(str(item["path"]))
-        _reject_frozen_child_plugins(repo_root, feature)
-        active_child = (
-            repo_root / "docs" / "specs" / "active" / feature_name(feature)
+        if match:
+            sections.append(f"## {heading}\n{match.group(1).strip()}\n")
+    return artifact_receipt("\n".join(sections))
+
+
+def _adaptive_child_status(repo_root: Path, feature: str) -> dict[str, Any]:
+    spec_path = (
+        repo_root / "docs" / "specs" / "active" / feature_name(feature) / "spec.md"
+    )
+    if not spec_path.is_file():
+        return {"child_status": "missing"}
+    spec = spec_contract(read_regular(spec_path, "spec.md"))
+    return {"child_status": spec.get("status")}
+
+
+def _adaptive_child_revision(
+    repo_root: Path,
+    feature: str,
+    repo: str,
+    clause_set: str,
+    global_digest: str,
+) -> dict[str, Any]:
+    """Decide whether a child must rebind, on clause-level terms only.
+
+    ``required`` is true when the child has never been bound, or when the
+    clauses it references (or a global constraint) actually changed. A
+    sibling repo's exclusive clause change leaves this child untouched.
+    """
+    active = repo_root / "docs" / "specs" / "active" / feature_name(feature)
+    completed = repo_root / "docs" / "specs" / "completed" / feature_name(feature)
+    if os.path.lexists(completed) and not os.path.lexists(active):
+        raise WorkspaceError(
+            f"repo {repo} adaptive revision cannot reopen an archived child"
         )
-        child_spec_path = active_child / "spec.md"
-        child_receipt = active_child / adaptive.RECEIPT_FILENAME
-        if child_spec_path.is_symlink() or not child_spec_path.is_file():
-            raise WorkspaceError(
-                f"repo {repo} has no active child spec; run Workspace Propose first"
-            )
-        child_spec = spec_contract(read_regular(child_spec_path, f"repo {repo} spec.md"))
-        if child_spec.get("execution_scope") != "single":
-            raise WorkspaceError(
-                f"repo {repo} spec.md must declare execution_scope: single"
-            )
-        if child_spec.get("workspace_repo") != repo:
-            raise WorkspaceError(
-                f"repo {repo} spec.md has invalid workspace_repo"
-            )
-        if child_spec.get("workspace_contract_sha256") != str(
-            overview["spec_receipt_sha256"]
-        ):
-            raise WorkspaceError(
-                f"repo {repo} spec.md workspace contract receipt is stale"
-            )
-        result: dict[str, Any] = {
-            "first_baseline": "recorded"
-            if _adaptive_baseline_recorded(repo_root, feature)
-            else "missing",
-            "thin_receipt": child_receipt.is_file() and not child_receipt.is_symlink(),
-        }
-        recorded = snapshot_by_repo.get(repo)
-        if recorded is not None:
-            # Bind evidence to the real snapshot: a worktree that drifted
-            # after the checks ran makes those results stale, never a pass.
-            try:
-                actual = adaptive.working_tree_digest(repo_root, feature)
-            except WorkflowError:
-                actual = None
-            if actual is None:
-                result["snapshot"] = "unverifiable"
-                stale_repos.append(repo)
-            elif actual != recorded.get("scope_sha256"):
-                result["snapshot"] = "stale"
-                stale_repos.append(repo)
-            else:
-                result["snapshot"] = "current"
-        repo_results[repo] = result
-    ready = (
-        status == "implemented"
-        and receipt_result is not None
-        and bool(receipt_result.get("ready"))
-        and not stale_repos
+    spec_path = active / "spec.md"
+    if not spec_path.is_file():
+        return {"required": True, "started": False, "reason": "child is unbound"}
+    spec = spec_contract(read_regular(spec_path, "spec.md"))
+    if (
+        spec.get("feature") != feature
+        or spec.get("execution_scope") not in {"single", "adaptive_child"}
+        or spec.get("workspace_repo") != repo
+    ):
+        raise WorkspaceError(f"repo {repo} adaptive child identity is invalid")
+    if spec.get("status") not in {"planning", "ready", "applying", "implemented"}:
+        raise WorkspaceError(f"repo {repo} adaptive child stage is invalid")
+    bound_clause = spec.get("workspace_clause_sha256", "")
+    bound_global = spec.get("workspace_global_sha256", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", bound_clause) or not re.fullmatch(
+        r"[0-9a-f]{64}", bound_global
+    ):
+        return {"required": True, "started": False, "reason": "binding is absent or malformed"}
+    if bound_clause == clause_set and bound_global == global_digest:
+        return {"required": False, "started": False, "reason": "binding is current"}
+    started = spec.get("status") in {"applying", "implemented"} or os.path.lexists(
+        repo_root / ".helixharness" / "workflow" / feature_name(feature) / "apply-state.json"
     )
     return {
-        **overview,
-        "batches": [],
-        "command": "apply",
-        "execution": "adaptive_main_agent",
-        "jobs": [],
-        "ready": bool(ready),
-        "repo_results": repo_results,
-        "stale_snapshot_repos": sorted(stale_repos),
-        **({"delivery_receipt": receipt_result} if receipt_result else {}),
+        "required": True,
+        "started": started,
+        "reason": "referenced clauses changed"
+        if bound_clause != clause_set
+        else "global constraints changed",
     }
-
-
-def _adaptive_baseline_recorded(repo_root: Path, feature: str) -> bool:
-    """The first baseline is kept in each repo's private adaptive state."""
-    path = (
-        repo_root
-        / ".helixharness"
-        / "workflow"
-        / feature_name(feature)
-        / "apply-state.json"
-    )
-    return path.is_file() and not path.is_symlink()
 
 
 def _reject_frozen_child_plugins(repo_root: Path, feature: str) -> None:
     """Reject adaptive Apply when a child has frozen single-repo plugin flows.
 
     The first version takes the strict path explicitly instead of silently
-    skipping plugin gates: if a child repo has a frozen plugin plan, the
-    caller must use the strict mode for this requirement.
+    skipping plugin gates.
     """
-    try:
-        from workflow_plugins.storage import feature_state
-
-        with _plugin_path_cache():
-            plan = feature_state(repo_root, feature, freeze=False)
-    except Exception:  # noqa: BLE001 - plugin state errors mean "no plan"
-        plan = None
-    if plan is None:
-        # feature_state returns None when the repo has no plugin binding,
-        # but a leftover plan.json still marks a frozen workflow. Treat the
-        # lock file itself as the frozen-plan marker: never silently skip.
-        lock = (
-            repo_root
-            / ".helixharness"
-            / "workflow-plugins"
-            / "features"
-            / feature_name(feature)
-            / "plan.json"
-        )
-        if lock.is_file():
-            raise WorkspaceError(
-                "adaptive Apply cannot run over a frozen single-repo plugin "
-                "workflow; use strict mode for this requirement"
-            )
-        return
-    raise WorkspaceError(
-        "adaptive Apply cannot run over a frozen single-repo plugin "
-        "workflow; use strict mode for this requirement"
-    )
-
-
-@contextmanager
-def _plugin_path_cache():
-    try:
-        from workflow_plugins.storage import repository_path_cache
-    except ImportError:  # pragma: no cover
-        yield
-        return
-    with repository_path_cache():
-        yield
-
-
-def _adaptive_receipt_result(
-    resolved_root: Path, feature: str, overview: dict[str, Any]
-) -> dict[str, Any]:
-    registry = load_registry(resolved_root)
-    spec_text = read_regular(
-        resolved_root
-        / "docs"
-        / "specs"
-        / "active"
+    lock = (
+        repo_root
+        / ".helixharness"
+        / "workflow-plugins"
+        / "features"
         / feature_name(feature)
-        / "spec.md",
-        "workspace spec.md",
+        / "plan.json"
     )
-    try:
-        return adaptive.validate_adaptive_receipt(
-            resolved_root,
-            feature,
-            registry=registry,
-            spec_text=spec_text,
-        )
-    except adaptive.AdaptiveError as exc:
-        raise WorkspaceError(str(exc)) from exc
-
-
-def _adaptive_archive_plan(
-    overview: dict[str, Any],
-    resolved_root: Path,
-    feature: str,
-    *,
-    commit_option: str | None = None,
-) -> dict[str, Any]:
-    """Archive plan: reverse-dependency order, root moves last.
-
-    The delivery receipt is the shared completion evidence; each repo is
-    validated for identity plus its thin receipt. Already-completed repos
-    are validated and skipped, matching strict recovery semantics.
-    """
-    receipt_result = _adaptive_receipt_result(resolved_root, feature, overview)
-    if not receipt_result.get("ready"):
+    if lock.is_file():
         raise WorkspaceError(
-            "adaptive archive requires an approved delivery receipt"
+            "adaptive Apply cannot run over a frozen single-repo plugin "
+            "workflow; use strict mode for this requirement"
         )
-    registry = load_registry(resolved_root)
-    repo_results: dict[str, Any] = {}
-    pending: list[str] = []
-    for item in overview["repositories"]:
-        repo = str(item["repo"])
-        repo_root = Path(str(item["path"]))
-        completed_child = (
-            repo_root
-            / "docs"
-            / "specs"
-            / "completed"
-            / feature_name(feature)
-            / "spec.md"
-        )
-        active_child = (
-            repo_root
-            / "docs"
-            / "specs"
-            / "active"
-            / feature_name(feature)
-            / "spec.md"
-        )
-        if completed_child.is_file() and not completed_child.is_symlink():
-            if active_child.exists():
-                raise WorkspaceError(
-                    f"repo {repo} feature exists in both active and completed"
-                )
-            repo_results[repo] = {
-                "archive_state": "completed",
-                "thin_receipt": (
-                    repo_root
-                    / "docs"
-                    / "specs"
-                    / "completed"
-                    / feature_name(feature)
-                    / adaptive.RECEIPT_FILENAME
-                ).is_file(),
-            }
-            continue
-        thin = (
-            repo_root
-            / "docs"
-            / "specs"
-            / "active"
-            / feature_name(feature)
-            / adaptive.RECEIPT_FILENAME
-        )
-        if thin.is_symlink() or not thin.is_file():
-            raise WorkspaceError(
-                f"repo {repo} is missing its thin delivery receipt"
-            )
-        pending.append(repo)
-        repo_results[repo] = {"archive_state": "ready", "thin_receipt": True}
-    batches = _execution_batches(overview["repositories"])
-    batches = list(reversed(batches))
-    pending_set = set(pending)
-    batches = [group for group in ([repo for repo in batch if repo in pending_set]
-                                    for batch in batches) if group]
-    return {
-        **overview,
-        "batches": batches,
-        "command": "archive",
-        "execution": "adaptive_main_agent",
-        "jobs": [],
-        "repo_results": repo_results,
-        "delivery_receipt": receipt_result,
-        "ready": not pending,
-        "pending_repos": pending,
-        **({"commit_option": commit_option} if commit_option else {}),
-    }
 
 
 def workspace_archive_preflight(
@@ -1192,6 +1093,17 @@ def workspace_archive_preflight(
     result = workspace_execution_plan(
         root, feature, "archive", allow_review_choice=allow_review_choice
     )
+    if result.get("workspace_mode") == "adaptive":
+        # The adaptive plan already carries the single delivery verdict. Do
+        # not overwrite it with the strict pending_review_repos computation:
+        # "may start per-repo archiving" and "may move the root" differ.
+        phase = result["delivery_phase"]
+        return {
+            **result,
+            "archive_state": "ready" if result.get("root_movable") else "finalizing",
+            "ready": phase in {adaptive.ARCHIVE_IN_PROGRESS, adaptive.ROOT_ARCHIVABLE},
+            "root_movable": result.get("root_movable", False),
+        }
     pending = sorted(repo for repo, check in result["repo_results"].items()
                      if check.get("decision_needed") == "review_scope_changed")
     return {
@@ -1220,48 +1132,23 @@ def workspace_completed_preflight(
         root, feature, "completed", state="completed"
     )
     if overview.get("workspace_mode") == "adaptive":
-        registry = load_registry(root)
-        spec_text = read_regular(
-            root
-            / "docs"
-            / "specs"
-            / "completed"
-            / feature_name(feature)
-            / "spec.md",
-            "workspace spec.md",
-        )
-        try:
-            receipt = adaptive.validate_adaptive_receipt(
-                root,
-                feature,
-                state="completed",
-                registry=registry,
-                spec_text=spec_text,
+        # Respect the inner verdict: a REJECT review or a missing required
+        # focus makes the archived root invalid, never ready=true.
+        verdict = adaptive.delivery_verdict(root, feature, state="completed")
+        if verdict["phase"] != adaptive.ARCHIVED:
+            raise WorkspaceError(
+                "archived adaptive delivery is invalid: "
+                + ("; ".join(verdict["issues"]) or "evidence is not ready")
             )
-        except adaptive.AdaptiveError as exc:
-            raise WorkspaceError(str(exc)) from exc
-        repo_results: dict[str, Any] = {}
-        for item in overview["repositories"]:
-            repo = str(item["repo"])
-            thin = (
-                Path(str(item["path"]))
-                / "docs"
-                / "specs"
-                / "completed"
-                / feature_name(feature)
-                / adaptive.RECEIPT_FILENAME
-            )
-            if thin.is_symlink() or not thin.is_file():
-                raise WorkspaceError(
-                    f"repo {repo} completed thin delivery receipt is missing"
-                )
-            repo_results[repo] = {"archive_state": "completed", "thin_receipt": True}
         return {
             **overview,
             "archive_state": "completed",
             "ready": True,
-            "repo_results": repo_results,
-            "delivery_receipt": receipt,
+            "repo_results": {
+                repo: dict(child) for repo, child in verdict["children"].items()
+            },
+            "delivery_phase": verdict["phase"],
+            "delivery_receipt": verdict["delivery_receipt"],
         }
     repo_results: dict[str, Any] = {}
     for item in overview["repositories"]:
@@ -1287,6 +1174,7 @@ def workspace_completed_preflight(
         "ready": True,
         "repo_results": repo_results,
     }
+
 
 
 def _command_validate(root: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -1318,22 +1206,161 @@ def _command_begin_revision(root: Path, args: argparse.Namespace) -> dict[str, A
     return begin_repo_revision(root, args.feature, args.repo, args.expected_workspace_receipt)
 
 
-def _command_amend_receipt(root: Path, args: argparse.Namespace) -> dict[str, Any]:
-    overview = validate_workspace_overview(root, args.feature, "apply")
+def _adaptive_overview(root: Path, feature: str, stage: str = "apply") -> dict[str, Any]:
+    overview = validate_workspace_overview(root, feature, stage)
     if overview.get("workspace_mode") != "adaptive":
-        raise WorkspaceError("receipt amendment requires adaptive mode")
+        raise WorkspaceError("this command requires adaptive mode")
+    return overview
+
+
+def _command_verdict(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    _adaptive_overview(root, args.feature, "completed" if args.completed else "archive")
+    try:
+        return adaptive.delivery_verdict(
+            root, args.feature, state="completed" if args.completed else "active"
+        )
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_begin_apply(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    overview = _adaptive_overview(root, args.feature)
+    for item in overview["repositories"]:
+        _reject_frozen_child_plugins(Path(str(item["path"])), args.feature)
+    try:
+        return adaptive.begin_apply(root, args.feature, overview["repositories"])
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_release_writer(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    _adaptive_overview(root, args.feature)
+    try:
+        return adaptive.release_writer(root, args.feature, confirm=args.confirm)
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_record_check(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    overview = _adaptive_overview(root, args.feature)
+    repo = next(
+        (item for item in overview["repositories"] if str(item["repo"]) == args.repo),
+        None,
+    )
+    if repo is None:
+        raise WorkspaceError(f"repo {args.repo} is not part of this Workspace")
+    try:
+        return adaptive.record_check(
+            root, args.feature,
+            ac=args.ac, repo=args.repo,
+            command=args.command, cwd=Path(str(repo["path"])),
+            environment=args.environment.split(",") if args.environment else [],
+            evidence=args.evidence,
+            repositories=overview["repositories"],
+        )
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_record_manual_check(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    overview = _adaptive_overview(root, args.feature)
+    try:
+        return adaptive.record_manual_check(
+            root, args.feature,
+            ac=args.ac, confirmed_by=args.confirmed_by, summary=args.summary,
+            repositories=overview["repositories"],
+        )
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_record_review(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    overview = _adaptive_overview(root, args.feature)
+    snapshots, missing = adaptive.collect_snapshots(
+        root, args.feature, overview["repositories"]
+    )
+    if missing:
+        raise WorkspaceError(
+            "cannot record a review before first baselines exist for: "
+            + ", ".join(sorted(missing))
+        )
+    try:
+        return adaptive.record_review(
+            root, args.feature,
+            mode=args.mode, verdict=args.verdict,
+            snapshots=snapshots, reviewer=args.reviewer, risk=args.risk,
+        )
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_seal_receipt(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    """Render the receipt from ledger facts; the agent cannot type verdicts.
+
+    The receipt body is generated from the sealed ledger records and the
+    current snapshots, so the Markdown can never claim more than the ledger
+    proves. Re-sealing re-derives the same document from the same facts.
+    """
+    overview = _adaptive_overview(root, args.feature)
+    try:
+        return adaptive.seal_receipt(root, args.feature, overview["repositories"])
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_amend_receipt(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    overview = _adaptive_overview(root, args.feature)
+    spec_text = read_regular(
+        root / "docs" / "specs" / "active" / feature_name(args.feature) / "spec.md",
+        "workspace spec.md",
+    )
+    contracts, acceptances = adaptive.receipt_contract_refs(spec_text)
     try:
         updated = read_regular(Path(args.updated_receipt), "updated delivery receipt")
     except WorkflowError as exc:
         raise WorkspaceError(str(exc)) from exc
     try:
         return adaptive.amend_adaptive_receipt(
-            root,
-            args.feature,
+            root, args.feature,
             updated_receipt=updated,
             expected_prior_sha256=args.expected_receipt_sha256,
             reason=args.reason,
             affected=adaptive.parse_affected_refs(args.affected),
+            contracts=contracts,
+            acceptances=acceptances,
+        )
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_child_archived(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    overview = _adaptive_overview(root, args.feature, "archive")
+    repo = next(
+        (item for item in overview["repositories"] if str(item["repo"]) == args.repo),
+        None,
+    )
+    if repo is None:
+        raise WorkspaceError(f"repo {args.repo} is not part of this Workspace")
+    try:
+        return adaptive.record_child_archived(
+            Path(str(repo["path"])), args.feature,
+            receipt_sha256=args.receipt_sha256,
+        )
+    except adaptive.AdaptiveError as exc:
+        raise WorkspaceError(str(exc)) from exc
+
+
+def _command_delivery_choice(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    overview = _adaptive_overview(root, args.feature, "archive")
+    repo = next(
+        (item for item in overview["repositories"] if str(item["repo"]) == args.repo),
+        None,
+    )
+    if repo is None:
+        raise WorkspaceError(f"repo {args.repo} is not part of this Workspace")
+    try:
+        return adaptive.record_delivery_choice(
+            Path(str(repo["path"])), args.feature, choice=args.choice
         )
     except adaptive.AdaptiveError as exc:
         raise WorkspaceError(str(exc)) from exc
@@ -1373,6 +1400,48 @@ def parser() -> argparse.ArgumentParser:
     revision.add_argument("--expected-workspace-receipt", required=True)
     revision.set_defaults(handler=_command_begin_revision)
 
+    verdict = commands.add_parser("workspace-delivery-verdict")
+    verdict.add_argument("--feature", required=True)
+    verdict.add_argument("--completed", action="store_true")
+    verdict.set_defaults(handler=_command_verdict)
+
+    begin_apply = commands.add_parser("workspace-begin-apply")
+    begin_apply.add_argument("--feature", required=True)
+    begin_apply.set_defaults(handler=_command_begin_apply)
+
+    release = commands.add_parser("workspace-release-writer")
+    release.add_argument("--feature", required=True)
+    release.add_argument("--confirm", action="store_true")
+    release.set_defaults(handler=_command_release_writer)
+
+    check = commands.add_parser("workspace-record-check")
+    check.add_argument("--feature", required=True)
+    check.add_argument("--ac", required=True)
+    check.add_argument("--repo", required=True)
+    check.add_argument("--command", nargs=argparse.REMAINDER, required=True)
+    check.add_argument("--environment", default="")
+    check.add_argument("--evidence", default="machine")
+    check.set_defaults(handler=_command_record_check)
+
+    manual = commands.add_parser("workspace-record-manual-check")
+    manual.add_argument("--feature", required=True)
+    manual.add_argument("--ac", required=True)
+    manual.add_argument("--confirmed-by", required=True)
+    manual.add_argument("--summary", required=True)
+    manual.set_defaults(handler=_command_record_manual_check)
+
+    review = commands.add_parser("workspace-record-review")
+    review.add_argument("--feature", required=True)
+    review.add_argument("--mode", default="independent_cross_repo")
+    review.add_argument("--verdict", required=True, choices=("APPROVE", "REJECT"))
+    review.add_argument("--reviewer", required=True)
+    review.add_argument("--risk", default=None)
+    review.set_defaults(handler=_command_record_review)
+
+    seal = commands.add_parser("workspace-seal-receipt")
+    seal.add_argument("--feature", required=True)
+    seal.set_defaults(handler=_command_seal_receipt)
+
     amend = commands.add_parser("workspace-amend-receipt")
     amend.add_argument("--feature", required=True)
     amend.add_argument("--updated-receipt", required=True)
@@ -1380,6 +1449,19 @@ def parser() -> argparse.ArgumentParser:
     amend.add_argument("--reason", required=True)
     amend.add_argument("--affected", required=True)
     amend.set_defaults(handler=_command_amend_receipt)
+
+    child_archived = commands.add_parser("workspace-child-archived")
+    child_archived.add_argument("--feature", required=True)
+    child_archived.add_argument("--repo", required=True)
+    child_archived.add_argument("--receipt-sha256", required=True)
+    child_archived.set_defaults(handler=_command_child_archived)
+
+    delivery = commands.add_parser("workspace-delivery-choice")
+    delivery.add_argument("--feature", required=True)
+    delivery.add_argument("--repo", required=True)
+    delivery.add_argument("--choice", required=True,
+                         choices=("delivered", "deferred", "cancelled"))
+    delivery.set_defaults(handler=_command_delivery_choice)
 
     archive = commands.add_parser("workspace-archive-preflight")
     archive.add_argument("--feature", required=True)

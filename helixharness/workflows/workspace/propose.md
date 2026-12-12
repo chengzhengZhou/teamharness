@@ -105,6 +105,19 @@ workspace_contract_sha256: {workspace_spec_receipt}
 因此完成状态可以是 ready 或 applying，不要求把已有进度重置成全量 pending。
 已绑定当前合同且校验通过的子仓列在 `repo_results`，无需重复派发；只执行 `jobs` 中的任务。
 
+`workspace_mode: adaptive` 时子仓绑定是**条款级**的，不比较整份根 Spec 摘要。每个 job 的
+`adaptive_binding` 携带本仓引用条款的摘要与全局约束摘要，子仓 Spec 绑定：
+
+```yaml
+execution_scope: adaptive_child
+workspace_repo: {repo_key}
+workspace_mode: adaptive
+workspace_clause_sha256: {本仓引用的 C-NN 条款摘要}
+workspace_global_sha256: {兼容/回滚、数据归属、安全、验收等全局约束摘要}
+```
+
+只改某仓独占条款时，引用未变条款的仓无需重进 Propose 且仍可沿用有效证据；全局约束变化时影响扩大到全部仓。`workspace-plan --command propose` 只为绑定缺失、条款或全局约束摘要变化的仓生成 job。
+
 ## 5. Ready 门禁
 
 所有子仓均绑定当前合同并通过各自 completion check 后，把 Workspace Spec 状态更新为 `ready`。首次 Propose 的子仓为 ready，受控修订的子仓可保留 applying。Workspace Spec receipt 计算时排除 `status`，因此该状态推进不会使已绑定的子仓合同失效。最后重新运行 `workspace-validate --stage propose` 和 `workspace-plan --command apply`。

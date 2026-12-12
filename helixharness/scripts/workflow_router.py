@@ -14,6 +14,7 @@ from typing import Any
 from workflow import ReviewScopeDrift, WorkflowError, archive_preflight, feature_name, frontmatter, read_regular
 from workflow_target import WorkflowTargetError, resolve_workflow_target
 from workspace import WorkspaceError, workspace_archive_preflight, workspace_revision_context
+import adaptive
 from adaptive import AdaptiveError, workspace_mode
 from cli_stdio import configure_utf8_stdio
 
@@ -88,6 +89,15 @@ def _archive_ready(
         return allow_review_choice and not exc.finalizing
     except (WorkflowError, WorkspaceError):
         return False
+
+
+def _adaptive_phase(repo: Path, feature: str, *, completed: bool = False) -> str:
+    """Read the shared adaptive verdict without writing any state."""
+    from adaptive import delivery_verdict
+    try:
+        return str(delivery_verdict(repo, feature, state='completed' if completed else 'active')['phase'])
+    except (ValueError, OSError):
+        return 'invalid'
 
 
 def _plugin_stage(repo: Path, feature: str, stage: str) -> dict[str, Any]:
@@ -274,20 +284,41 @@ def route(repo: Path, *, command: str, feature: str | None = None,
                        'recommendation': f'/helix:archive {shlex.quote(feature)}',
                        'workflow_arguments': shlex.join([feature, *positionals])}
         else:
-            if status == 'planning':
-                next_stage = 'propose'
-            elif status in {'ready', 'applying'}:
-                next_stage = 'apply'
-            elif status in {'implemented', 'completed'}:
-                next_stage = 'archive' if _archive_ready(
-                    repo, contract, allow_review_choice=command != 'apply'
-                ) else 'apply'
+            adaptive_mode = (
+                contract['execution_scope'] == 'workspace'
+                and base.get('workspace_mode') == 'adaptive'
+            )
+            if adaptive_mode:
+                phase = _adaptive_phase(repo, feature)
+                base['delivery_phase'] = phase
+                if phase in {adaptive.NEEDS_APPLY, adaptive.NEEDS_REVALIDATION}:
+                    next_stage = 'apply'
+                elif phase in {adaptive.ARCHIVE_IN_PROGRESS, adaptive.ROOT_ARCHIVABLE}:
+                    next_stage = 'archive'
+                else:
+                    return 0, {**base, 'action': 'blocked',
+                               'reason': 'adaptive_delivery_invalid',
+                               'recommendation': f'/helix:apply {shlex.quote(feature)}'}
+                stage = next_stage if loop else command
+                if stage != next_stage:
+                    return 0, {**base, 'action': 'recommend_command',
+                               'reason': 'adaptive_delivery_' + next_stage,
+                               'recommendation': f'/helix:{next_stage} {shlex.quote(feature)}'}
             else:
-                raise RouterError('lite_stage_invalid')
-            stage = next_stage if loop else command
-            if stage != next_stage:
-                return 0, {**base, 'action': 'recommend_command', 'reason': 'lite_stage_already_advanced',
-                           'recommendation': f'/helix:{next_stage} {shlex.quote(feature)}'}
+                if status == 'planning':
+                    next_stage = 'propose'
+                elif status in {'ready', 'applying'}:
+                    next_stage = 'apply'
+                elif status in {'implemented', 'completed'}:
+                    next_stage = 'archive' if _archive_ready(
+                        repo, contract, allow_review_choice=command != 'apply'
+                    ) else 'apply'
+                else:
+                    raise RouterError('lite_stage_invalid')
+                stage = next_stage if loop else command
+                if stage != next_stage:
+                    return 0, {**base, 'action': 'recommend_command', 'reason': 'lite_stage_already_advanced',
+                               'recommendation': f'/helix:{next_stage} {shlex.quote(feature)}'}
             if stage in {'apply', 'archive'} and contract['execution_scope'] == 'single':
                 read_regular(_spec_root(repo, 'active') / feature / 'tasks.md', 'tasks.md')
         target = resolve_workflow_target(repo, stage, contract['execution_scope'])
